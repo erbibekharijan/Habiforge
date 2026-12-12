@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import {
   boxesOverlap3D,
@@ -124,6 +123,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     insideMode,
     gridSnap,
     selectedModuleId,
+    selectedZoneId,
     onSelectModule,
     onSelectZone,
     onSelectHatch,
@@ -143,6 +143,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     insideMode,
     gridSnap,
     selectedModuleId,
+    selectedZoneId,
     onSelectModule,
     onSelectZone,
     onSelectHatch,
@@ -150,6 +151,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     onDropNewZone,
     onRequestContextMenu,
   };
+
+  interface ExplodePartEntry {
+    obj: THREE.Object3D;
+    basePos: THREE.Vector3;
+    offset: THREE.Vector3;
+    showOnlyExploded?: boolean;
+    scaleYWithExplode?: boolean;
+  }
+
+  interface ViewLayerEntry {
+    obj: THREE.Object3D;
+    layer: 'exterior' | 'cutaway' | 'connected';
+  }
 
   const sceneCtxRef = useRef<{
     scene: THREE.Scene;
@@ -161,12 +175,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     hemiLight: THREE.HemisphereLight;
     keyLight: THREE.DirectionalLight;
     rimLight: THREE.DirectionalLight;
+    frontFillLight: THREE.DirectionalLight;
     moduleLight: THREE.PointLight;
     requestRender: () => void;
     moduleOffsets: Map<string, { targetX: number; currX: number; group: THREE.Group }>;
+    explodeAnim: { curr: number; target: number };
+    explodeParts: ExplodePartEntry[];
+    viewLayers: ViewLayerEntry[];
+    moduleOutlines: Map<string, THREE.LineSegments>;
     zoneGroups: Map<string, THREE.Group>;
     dragOutline: THREE.LineSegments;
     textures: SceneTexturePack;
+    applyViewStyle?: (style: View3DStyle) => void;
+    applyConflictAndSelection?: () => void;
+    updateProjectedLabels?: (isDraggingNow?: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -204,11 +226,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const scene = new THREE.Scene();
 
-    // Always generate RoomEnvironment IBL so metals look richly reflective in both main and compact previews
+    // Zero outer hull environment reflections (prevents whiteout wash & keeps light-blue metallic crisp)
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.88;
+    scene.environmentIntensity = 0;
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(
@@ -232,11 +254,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     controls.maxDistance = 48;
     controls.target.set(0, 0.3, 0);
 
-    // Three-point aerospace studio lighting + GPU softbox specular catch-light along curved metal hull
-    const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x0b1220, compact ? 1.15 : 0.78);
+    // Balanced studio lighting without front-facing softbox glare blowout
+    const hemi = new THREE.HemisphereLight(0xcbd5e1, 0x0b1220, compact ? 0.92 : 0.68);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.55);
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.38);
     keyLight.position.set(16, 20, 18);
     keyLight.castShadow = !isSoftwareGl && !compact;
     if (keyLight.castShadow) {
@@ -252,25 +274,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 1.35);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.58);
     rimLight.position.set(-16, 10, -14);
     scene.add(rimLight);
 
-    const interiorLight = new THREE.PointLight(0xfffbeb, 1.65, 48, 0.95);
-    interiorLight.position.set(0, 2.4, 7.2);
+    const frontFillLight = new THREE.DirectionalLight(0xf8fafc, 0.62);
+    frontFillLight.position.set(0, 5.5, 18);
+    scene.add(frontFillLight);
+
+    const interiorLight = new THREE.PointLight(0xfffcf5, 1.45, 65, 0.65);
+    interiorLight.position.set(0, 2.8, 7.6);
     scene.add(interiorLight);
 
-    const moduleLight = new THREE.PointLight(0xf8fafc, 1.45, 24, 0.95);
+    const moduleLight = new THREE.PointLight(0xf8fafc, 1.35, 28, 0.75);
     moduleLight.position.set(0, 1.8, 0.6);
     scene.add(moduleLight);
-
-    if (!isSoftwareGl && !compact) {
-      RectAreaLightUniformsLib.init();
-      const studioSoftbox = new THREE.RectAreaLight(0xf8fafc, 2.8, 22, 5.5);
-      studioSoftbox.position.set(0, 10.5, 6.2);
-      studioSoftbox.lookAt(0, 0, 0);
-      scene.add(studioSoftbox);
-    }
 
     const envRoot = new THREE.Group();
     const gridGroup = new THREE.Group();
@@ -289,6 +307,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const textures = createSceneTexturePack(() => requestRender(), maxAniso);
 
     const moduleOffsets = new Map<string, { targetX: number; currX: number; group: THREE.Group }>();
+    const explodeAnim = { curr: propsRef.current.view3DStyle === 'exploded' ? 1 : 0, target: propsRef.current.view3DStyle === 'exploded' ? 1 : 0 };
+    const explodeParts: ExplodePartEntry[] = [];
+    const viewLayers: ViewLayerEntry[] = [];
+    const moduleOutlines = new Map<string, THREE.LineSegments>();
     const zoneGroups = new Map<string, THREE.Group>();
     const dragOutline = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
@@ -479,7 +501,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         let animatingOffsets = false;
         moduleOffsets.forEach((entry) => {
           if (Math.abs(entry.currX - entry.targetX) > 0.01) {
-            entry.currX = THREE.MathUtils.damp(entry.currX, entry.targetX, 8, dt);
+            entry.currX = THREE.MathUtils.damp(entry.currX, entry.targetX, 9, dt);
             entry.group.position.x = entry.currX;
             animatingOffsets = true;
           } else {
@@ -487,6 +509,35 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             entry.group.position.x = entry.targetX;
           }
         });
+
+        if (Math.abs(explodeAnim.curr - explodeAnim.target) > 0.004) {
+          explodeAnim.curr = THREE.MathUtils.damp(explodeAnim.curr, explodeAnim.target, 9, dt);
+          animatingOffsets = true;
+        } else {
+          explodeAnim.curr = explodeAnim.target;
+        }
+
+        for (let i = 0; i < explodeParts.length; i++) {
+          const ep = explodeParts[i];
+          if (ep.scaleYWithExplode) {
+            ep.obj.visible = explodeAnim.curr > 0.02;
+            ep.obj.scale.y = Math.max(0.01, explodeAnim.curr);
+            ep.obj.position.set(
+              ep.basePos.x + ep.offset.x * explodeAnim.curr,
+              ep.basePos.y + ep.offset.y * explodeAnim.curr,
+              ep.basePos.z + ep.offset.z * explodeAnim.curr
+            );
+          } else {
+            if (ep.showOnlyExploded) {
+              ep.obj.visible = explodeAnim.curr > 0.02;
+            }
+            ep.obj.position.set(
+              ep.basePos.x + ep.offset.x * explodeAnim.curr,
+              ep.basePos.y + ep.offset.y * explodeAnim.curr,
+              ep.basePos.z + ep.offset.z * explodeAnim.curr
+            );
+          }
+        }
 
         controls.update();
         clampInsideCamera();
@@ -542,6 +593,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const hits = raycaster.intersectObjects(habitatRoot.children, true);
       for (const hit of hits) {
         if ((hit.object as THREE.Line).isLine || hit.object.userData?.ignoreRaycast) {
+          continue;
+        }
+        let visCheck: THREE.Object3D | null = hit.object;
+        let isWorldVisible = true;
+        while (visCheck) {
+          if (!visCheck.visible) {
+            isWorldVisible = false;
+            break;
+          }
+          visCheck = visCheck.parent;
+        }
+        if (!isWorldVisible) {
           continue;
         }
         let obj: THREE.Object3D | null = hit.object;
@@ -966,12 +1029,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       hemiLight: hemi,
       keyLight,
       rimLight,
+      frontFillLight,
       moduleLight,
       requestRender,
       moduleOffsets,
+      explodeAnim,
+      explodeParts,
+      viewLayers,
+      moduleOutlines,
       zoneGroups,
       dragOutline,
       textures,
+      updateProjectedLabels,
     };
 
     requestRender();
@@ -1097,6 +1166,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     requestRender();
   }, [showGrid, theme]);
 
+  // Effect A: Rebuild environment backdrop ONLY when mission environment changes (never on zone/mode/conflict toggles)
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
@@ -1104,108 +1174,117 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       scene,
       controls,
       envRoot,
-      habitatRoot,
       hemiLight,
       keyLight,
       rimLight,
+      frontFillLight,
+      textures,
+      requestRender,
+    } = ctx;
+
+    envRoot.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh || (child as THREE.LineSegments).isLineSegments) {
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+        else mesh.material?.dispose();
+      } else if ((child as THREE.Sprite).isSprite) {
+        (child as THREE.Sprite).material?.dispose();
+      }
+    });
+    envRoot.clear();
+
+    const env = design.mission.environment;
+    if (env === 'orbit') {
+      scene.fog = null;
+      scene.environmentIntensity = 0;
+      hemiLight.color.setHex(0xe2eeff);
+      hemiLight.groundColor.setHex(0x4c6b92);
+      hemiLight.intensity = compact ? 1.05 : 0.92;
+      keyLight.color.setHex(0xfff9f0);
+      keyLight.intensity = 1.32;
+      keyLight.position.set(16, 20, 18);
+      rimLight.color.setHex(0x93c5fd);
+      rimLight.intensity = 0.58;
+      rimLight.position.set(-16, 10, -14);
+      frontFillLight.intensity = 0.64;
+      controls.minPolarAngle = propsRef.current.insideMode ? 0.2 : 0;
+      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.82 : Math.PI;
+      buildOrbitalBackdropScene(envRoot, textures);
+    } else if (env === 'mars') {
+      scene.fog = new THREE.FogExp2(0x472d21, 0.0045);
+      scene.environmentIntensity = 0.05;
+      hemiLight.color.setHex(0xd6bca6);
+      hemiLight.groundColor.setHex(0x4a2a1c);
+      hemiLight.intensity = compact ? 0.88 : 0.74;
+      keyLight.color.setHex(0xffe6ca);
+      keyLight.intensity = 1.35;
+      keyLight.position.set(-22, 13, -36);
+      rimLight.color.setHex(0xc98a5b);
+      rimLight.intensity = 0.45;
+      rimLight.position.set(18, 10, 16);
+      frontFillLight.intensity = 0.58;
+      controls.minPolarAngle = 0.12;
+      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
+      buildSurfaceEnvironment(envRoot, env, textures);
+    } else {
+      scene.fog = null;
+      scene.environmentIntensity = 0.04;
+      hemiLight.color.setHex(0xcbd5e1);
+      hemiLight.groundColor.setHex(0x283648);
+      hemiLight.intensity = compact ? 0.82 : 0.68;
+      keyLight.color.setHex(0xf8fafc);
+      keyLight.intensity = 1.32;
+      keyLight.position.set(-28, 13, -24);
+      rimLight.color.setHex(0x93c5fd);
+      rimLight.intensity = 0.44;
+      rimLight.position.set(-18, 18, -32);
+      frontFillLight.intensity = 0.56;
+      controls.minPolarAngle = 0.12;
+      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
+      buildSurfaceEnvironment(envRoot, env, textures);
+    }
+    controls.update();
+    requestRender();
+  }, [design.mission.environment, compact]);
+
+  // Effect B: Build habitat modules, zones, hatches, tunnels, exterior/cutaway layers & explode rigs
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    const {
+      habitatRoot,
       moduleLight,
       moduleOffsets,
+      explodeAnim,
+      explodeParts,
+      viewLayers,
+      moduleOutlines,
       zoneGroups,
       dragOutline,
       textures,
       requestRender,
     } = ctx;
 
-    const disposeGroup = (grp: THREE.Group) => {
-      grp.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh || (child as THREE.LineSegments).isLineSegments) {
-          const mesh = child as THREE.Mesh;
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material?.dispose();
-        } else if ((child as THREE.Sprite).isSprite) {
-          (child as THREE.Sprite).material?.dispose();
-        }
-      });
-      grp.clear();
-    };
-
-    disposeGroup(envRoot);
-    disposeGroup(habitatRoot);
+    habitatRoot.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh || (child as THREE.LineSegments).isLineSegments) {
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+        else mesh.material?.dispose();
+      } else if ((child as THREE.Sprite).isSprite) {
+        (child as THREE.Sprite).material?.dispose();
+      }
+    });
+    habitatRoot.clear();
     moduleOffsets.clear();
+    explodeParts.length = 0;
+    viewLayers.length = 0;
+    moduleOutlines.clear();
     zoneGroups.clear();
     dragOutline.visible = false;
 
-    const activeMod = design.modules.find((m) => m.id === selectedModuleId) ?? design.modules[0];
-    if (activeMod) {
-      const modEnv = getModuleUsableEnvelope(activeMod);
-      moduleLight.position.set(
-        activeMod.x,
-        activeMod.y + modEnv.deckOffsetFromCenterY + 1.85,
-        activeMod.z + 0.35
-      );
-    }
-
     const env = design.mission.environment;
-    if (env === 'orbit') {
-      scene.fog = null;
-      scene.environmentIntensity = 0.92;
-      hemiLight.color.setHex(0xdce6f5);
-      hemiLight.groundColor.setHex(0x0b111e);
-      hemiLight.intensity = compact ? 0.92 : 0.62;
-      keyLight.color.setHex(0xfff7ed);
-      keyLight.intensity = 2.45;
-      keyLight.position.set(16, 20, 18);
-      rimLight.color.setHex(0x93c5fd);
-      rimLight.intensity = 1.15;
-      rimLight.position.set(-16, 10, -14);
-      controls.minPolarAngle = propsRef.current.insideMode ? 0.2 : 0;
-      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.82 : Math.PI;
-      buildOrbitalBackdropScene(envRoot, textures);
-    } else if (env === 'mars') {
-      scene.fog = new THREE.FogExp2(0x472d21, 0.0045);
-      scene.environmentIntensity = 0.76;
-      hemiLight.color.setHex(0xb89c84);
-      hemiLight.groundColor.setHex(0x2a160e);
-      hemiLight.intensity = compact ? 0.7 : 0.48;
-      keyLight.color.setHex(0xffe6ca);
-      keyLight.intensity = 2.05;
-      keyLight.position.set(-22, 13, -36);
-      rimLight.color.setHex(0xc98a5b);
-      rimLight.intensity = 0.56;
-      rimLight.position.set(18, 10, 16);
-      controls.minPolarAngle = 0.12;
-      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
-      buildSurfaceEnvironment(envRoot, env, textures);
-    } else {
-      scene.fog = null;
-      scene.environmentIntensity = 0.72;
-      hemiLight.color.setHex(0x94a3b8);
-      hemiLight.groundColor.setHex(0x04060a);
-      hemiLight.intensity = compact ? 0.58 : 0.36;
-      keyLight.color.setHex(0xf8fafc);
-      keyLight.intensity = 1.95;
-      keyLight.position.set(-28, 13, -24);
-      rimLight.color.setHex(0x93c5fd);
-      rimLight.intensity = 0.52;
-      rimLight.position.set(-18, 18, -32);
-      controls.minPolarAngle = 0.12;
-      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
-      buildSurfaceEnvironment(envRoot, env, textures);
-    }
-    controls.update();
-
-    const criticalZoneIds = new Set<string>([
-      ...score.overlappingZoneIds,
-      ...score.outOfBoundsZoneIds,
-    ]);
-    const warningZoneIds = new Set<string>();
-    for (const issue of score.issues) {
-      for (const id of issue.affectedIds) {
-        if (issue.severity === 'critical') criticalZoneIds.add(id);
-        else warningZoneIds.add(id);
-      }
-    }
     const blockedHatchSet = new Set(score.blockedHatchIds);
 
     textures.hullTex.repeat.set(4, 3);
@@ -1213,97 +1292,134 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     textures.hullRoughnessTex.repeat.set(4, 3);
     textures.linerTex.repeat.set(6, 4);
     textures.linerNormalTex.repeat.set(6, 4);
+    textures.brushedMetalTex.repeat.set(3, 2);
+    textures.brushedMetalNormalTex.repeat.set(3, 2);
+    textures.darkAlloyTex.repeat.set(3, 2);
 
-    const hullOuterMat = new THREE.MeshPhysicalMaterial({
+    const hullOuterMat = new THREE.MeshStandardMaterial({
       map: textures.hullTex,
       normalMap: textures.hullNormalTex,
       normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: textures.hullRoughnessTex,
-      color: 0xffffff,
-      roughness: 0.36,
-      metalness: 0.9,
-      anisotropy: 0.78,
-      clearcoat: 0.16,
-      clearcoatRoughness: 0.24,
-      envMapIntensity: 1.35,
+      color: 0xe8f3ff,
+      roughness: 0.8,
+      metalness: 0.14,
+      envMapIntensity: 0,
     });
-    const hullCutMat = new THREE.MeshPhysicalMaterial({
+    const hullCutMat = new THREE.MeshStandardMaterial({
       map: textures.hullTex,
       normalMap: textures.hullNormalTex,
       normalScale: new THREE.Vector2(0.92, 0.92),
       roughnessMap: textures.hullRoughnessTex,
-      color: 0xffffff,
-      roughness: 0.38,
-      metalness: 0.88,
-      anisotropy: 0.78,
-      clearcoat: 0.14,
-      clearcoatRoughness: 0.26,
-      envMapIntensity: 1.32,
+      color: 0xe8f3ff,
+      roughness: 0.82,
+      metalness: 0.14,
+      envMapIntensity: 0,
       side: THREE.DoubleSide,
     });
     const innerLinerMat = new THREE.MeshStandardMaterial({
       map: textures.linerTex,
       normalMap: textures.linerNormalTex,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      color: 0xf8fafc,
-      emissive: 0x1e293b,
-      emissiveIntensity: 0.12,
-      roughness: 0.72,
-      metalness: 0.04,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      color: 0xffffff,
+      roughness: 0.86,
+      metalness: 0.18,
+      envMapIntensity: 0,
       side: THREE.BackSide,
     });
-    const ringMat = new THREE.MeshPhysicalMaterial({
-      color: 0x3b4758,
-      roughness: 0.26,
-      metalness: 0.92,
-      anisotropy: 0.6,
-      envMapIntensity: 1.25,
+    const innerFlatWallMat = new THREE.MeshStandardMaterial({
+      map: textures.linerTex,
+      normalMap: textures.linerNormalTex,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      color: 0xffffff,
+      roughness: 0.86,
+      metalness: 0.18,
+      envMapIntensity: 0,
+      side: THREE.DoubleSide,
     });
-    const titaniumTrimMat = new THREE.MeshPhysicalMaterial({
-      color: 0xc2cedc,
-      roughness: 0.2,
-      metalness: 0.94,
-      anisotropy: 0.72,
-      envMapIntensity: 1.35,
+    const ringMat = new THREE.MeshStandardMaterial({
+      map: textures.brushedMetalTex,
+      color: 0x89b3de,
+      roughness: 0.78,
+      metalness: 0.16,
+      envMapIntensity: 0,
     });
-    const kaptonGoldMat = new THREE.MeshPhysicalMaterial({
+    const titaniumTrimMat = new THREE.MeshStandardMaterial({
+      map: textures.brushedMetalTex,
+      normalMap: textures.brushedMetalNormalTex,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      color: 0xcfe5fc,
+      roughness: 0.76,
+      metalness: 0.16,
+      envMapIntensity: 0,
+    });
+    const kaptonGoldMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.goldFoilTex,
       bumpMap: textures.goldFoilBumpTex,
       bumpScale: 0.036,
-      roughness: 0.18,
-      metalness: 0.96,
-      envMapIntensity: 1.45,
+      roughness: 0.68,
+      metalness: 0.22,
+      envMapIntensity: 0,
     });
-    const brassAnodizedMat = new THREE.MeshPhysicalMaterial({
-      color: 0xdca83e,
-      roughness: 0.22,
-      metalness: 0.94,
-      anisotropy: 0.55,
-      envMapIntensity: 1.35,
+    const brassAnodizedMat = new THREE.MeshStandardMaterial({
+      map: textures.brassTex,
+      color: 0xe3b85a,
+      roughness: 0.7,
+      metalness: 0.22,
+      envMapIntensity: 0,
     });
     const ledStripMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xfef3c7,
+      color: 0xfef9c3,
+      emissive: 0xfef08a,
       emissiveIntensity: 0.85,
-      roughness: 0.2,
+      roughness: 0.3,
     });
+    const guideRodMat = new THREE.MeshStandardMaterial({
+      map: textures.brushedMetalTex,
+      color: 0x9ec5ec,
+      roughness: 0.65,
+      metalness: 0.22,
+      envMapIntensity: 0,
+    });
+
+    const registerLayer = (obj: THREE.Object3D, layer: 'exterior' | 'cutaway' | 'connected') => {
+      viewLayers.push({ obj, layer });
+      return obj;
+    };
+    const registerExplode = (
+      obj: THREE.Object3D,
+      offset: THREE.Vector3,
+      opts?: { showOnlyExploded?: boolean; scaleYWithExplode?: boolean }
+    ) => {
+      explodeParts.push({
+        obj,
+        basePos: obj.position.clone(),
+        offset,
+        showOnlyExploded: opts?.showOnlyExploded,
+        scaleYWithExplode: opts?.scaleYWithExplode,
+      });
+      return obj;
+    };
+
+    const currentStyle = propsRef.current.view3DStyle;
+    explodeAnim.target = currentStyle === 'exploded' ? 1 : 0;
+    explodeAnim.curr = explodeAnim.target;
 
     design.modules.forEach((mod: ModuleSpec, modIdx: number) => {
       const modGroup = new THREE.Group();
       modGroup.userData = { moduleId: mod.id };
 
       const explodeShift =
-        view3DStyle === 'exploded' ? (modIdx - (design.modules.length - 1) / 2) * 3.4 : 0;
-      modGroup.position.set(mod.x, mod.y, mod.z);
+        currentStyle === 'exploded' ? (modIdx - (design.modules.length - 1) / 2) * 3.4 : 0;
+      modGroup.position.set(mod.x + explodeShift, mod.y, mod.z);
       moduleOffsets.set(mod.id, {
         targetX: mod.x + explodeShift,
-        currX: mod.x,
+        currX: mod.x + explodeShift,
         group: modGroup,
       });
 
       const envBox = getModuleUsableEnvelope(mod);
-      const isSelectedMod = selectedModuleId === mod.id && !selectedZoneId;
       const isDamaged = Boolean(mod.damaged || mod.isolated);
 
       const shellTintMat = isDamaged
@@ -1319,86 +1435,110 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       const modZones = design.zones.filter((z) => z.moduleId === mod.id);
 
+      // Groups for exterior vs cutaway layers + animated upper/lower satellite hardware
+      const exteriorLayer = registerLayer(new THREE.Group(), 'exterior');
+      const cutawayLayer = registerLayer(new THREE.Group(), 'cutaway');
+      modGroup.add(exteriorLayer);
+      modGroup.add(cutawayLayer);
+
+      const upperHwGroup = new THREE.Group();
+      const lowerHwGroup = new THREE.Group();
+      modGroup.add(upperHwGroup);
+      modGroup.add(lowerHwGroup);
+
       if (mod.shape === 'cylindrical') {
         const radius = Math.min(mod.width, mod.height) / 2;
-        const isCutaway = view3DStyle !== 'exterior';
         const thetaStart = Math.PI * 0.37;
         const thetaBottom =
           Math.PI * 2 -
           Math.asin(Math.min(0.92, Math.abs(envBox.deckOffsetFromCenterY) / Math.max(0.1, radius)));
         const thetaLength = thetaBottom - thetaStart;
 
+        // Exterior full 360° shell + dorsal spine + end rings
+        const cylFullGeo = new THREE.CylinderGeometry(radius, radius, mod.length, 52, 1, false);
+        cylFullGeo.rotateZ(Math.PI / 2);
+        const cylFullMesh = new THREE.Mesh(cylFullGeo, isDamaged ? shellTintMat : hullOuterMat);
+        cylFullMesh.castShadow = true;
+        cylFullMesh.receiveShadow = true;
+        cylFullMesh.userData = { moduleId: mod.id };
+        exteriorLayer.add(cylFullMesh);
+
+        const extRingCount = Math.max(5, Math.floor(mod.length / 1.75));
+        for (let r = 0; r <= extRingCount; r++) {
+          const rx = -mod.length / 2 + (r / extRingCount) * mod.length;
+          const isEndRing = r === 0 || r === extRingCount;
+          const fullRingGeo = new THREE.TorusGeometry(
+            radius + 0.028,
+            isEndRing ? 0.066 : 0.04,
+            12,
+            48
+          );
+          fullRingGeo.rotateY(-Math.PI / 2);
+          const fullRing = new THREE.Mesh(fullRingGeo, isEndRing ? titaniumTrimMat : ringMat);
+          fullRing.position.x = rx;
+          exteriorLayer.add(fullRing);
+        }
+        const extSpine = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length - 0.24, 0.1, 0.4),
+          ringMat
+        );
+        extSpine.position.set(0, radius + 0.025, -0.14);
+        exteriorLayer.add(extSpine);
+
+        // Cutaway hull + collars + upper exploded canopy + lower exploded cradle + guide rods
         const defaultCutStartFrac = modIdx === 0 ? -0.41 : -0.38;
         const defaultCutEndFrac = modIdx === 0 ? 0.34 : 0.41;
-        let cutStartX = -mod.length / 2;
-        let cutEndX = mod.length / 2;
-        if (isCutaway) {
-          if (modZones.length > 0) {
-            let minZX = Infinity;
-            let maxZX = -Infinity;
-            for (const z of modZones) {
-              const zb = getZoneLocalBounds3D(z);
-              if (zb.minX < minZX) minZX = zb.minX;
-              if (zb.maxX > maxZX) maxZX = zb.maxX;
-            }
-            cutStartX = Math.max(-mod.length / 2, Math.min(mod.length * defaultCutStartFrac, minZX - 0.14));
-            cutEndX = Math.min(mod.length / 2, Math.max(mod.length * defaultCutEndFrac, maxZX + 0.14));
-          } else {
-            cutStartX = mod.length * defaultCutStartFrac;
-            cutEndX = mod.length * defaultCutEndFrac;
+        let cutStartX = mod.length * defaultCutStartFrac;
+        let cutEndX = mod.length * defaultCutEndFrac;
+        if (modZones.length > 0) {
+          let minZX = Infinity;
+          let maxZX = -Infinity;
+          for (const z of modZones) {
+            const zb = getZoneLocalBounds3D(z);
+            if (zb.minX < minZX) minZX = zb.minX;
+            if (zb.maxX > maxZX) maxZX = zb.maxX;
           }
+          cutStartX = Math.max(-mod.length / 2, Math.min(mod.length * defaultCutStartFrac, minZX - 0.14));
+          cutEndX = Math.min(mod.length / 2, Math.max(mod.length * defaultCutEndFrac, maxZX + 0.14));
         }
 
-        const leftCollarLen = isCutaway ? Math.max(0, cutStartX - -mod.length / 2) : 0;
-        const rightCollarLen = isCutaway ? Math.max(0, mod.length / 2 - cutEndX) : 0;
-        const cutLen = isCutaway ? Math.max(0.4, cutEndX - cutStartX) : mod.length;
-        const cutMidX = isCutaway ? (cutStartX + cutEndX) / 2 : 0;
+        const leftCollarLen = Math.max(0, cutStartX - -mod.length / 2);
+        const rightCollarLen = Math.max(0, mod.length / 2 - cutEndX);
+        const cutLen = Math.max(0.4, cutEndX - cutStartX);
+        const cutMidX = (cutStartX + cutEndX) / 2;
         const linerR = radius - 0.095;
 
-        // Closed 360° open-ended metallic hull collars + inner quilted liner at left & right ends
-        if (isCutaway && leftCollarLen > 0.12) {
+        if (leftCollarLen > 0.12) {
           const leftCollarGeo = new THREE.CylinderGeometry(radius, radius, leftCollarLen, 52, 1, true);
           leftCollarGeo.rotateZ(Math.PI / 2);
-          const leftCollar = new THREE.Mesh(
-            leftCollarGeo,
-            isDamaged ? shellTintMat : hullOuterMat
-          );
+          const leftCollar = new THREE.Mesh(leftCollarGeo, isDamaged ? shellTintMat : hullOuterMat);
           leftCollar.position.x = -mod.length / 2 + leftCollarLen / 2;
           leftCollar.castShadow = true;
           leftCollar.receiveShadow = true;
           leftCollar.userData = { moduleId: mod.id };
-          modGroup.add(leftCollar);
+          cutawayLayer.add(leftCollar);
 
           const leftCollarLinerGeo = new THREE.CylinderGeometry(linerR, linerR, leftCollarLen, 48, 1, true);
           leftCollarLinerGeo.rotateZ(Math.PI / 2);
-          const leftCollarLiner = new THREE.Mesh(
-            leftCollarLinerGeo,
-            isDamaged ? shellTintMat : innerLinerMat
-          );
+          const leftCollarLiner = new THREE.Mesh(leftCollarLinerGeo, isDamaged ? shellTintMat : innerLinerMat);
           leftCollarLiner.position.x = leftCollar.position.x;
-          modGroup.add(leftCollarLiner);
+          cutawayLayer.add(leftCollarLiner);
         }
-        if (isCutaway && rightCollarLen > 0.12) {
+        if (rightCollarLen > 0.12) {
           const rightCollarGeo = new THREE.CylinderGeometry(radius, radius, rightCollarLen, 52, 1, true);
           rightCollarGeo.rotateZ(Math.PI / 2);
-          const rightCollar = new THREE.Mesh(
-            rightCollarGeo,
-            isDamaged ? shellTintMat : hullOuterMat
-          );
+          const rightCollar = new THREE.Mesh(rightCollarGeo, isDamaged ? shellTintMat : hullOuterMat);
           rightCollar.position.x = mod.length / 2 - rightCollarLen / 2;
           rightCollar.castShadow = true;
           rightCollar.receiveShadow = true;
           rightCollar.userData = { moduleId: mod.id };
-          modGroup.add(rightCollar);
+          cutawayLayer.add(rightCollar);
 
           const rightCollarLinerGeo = new THREE.CylinderGeometry(linerR, linerR, rightCollarLen, 48, 1, true);
           rightCollarLinerGeo.rotateZ(Math.PI / 2);
-          const rightCollarLiner = new THREE.Mesh(
-            rightCollarLinerGeo,
-            isDamaged ? shellTintMat : innerLinerMat
-          );
+          const rightCollarLiner = new THREE.Mesh(rightCollarLinerGeo, isDamaged ? shellTintMat : innerLinerMat);
           rightCollarLiner.position.x = rightCollar.position.x;
-          modGroup.add(rightCollarLiner);
+          cutawayLayer.add(rightCollarLiner);
         }
 
         const cylGeo = new THREE.CylinderGeometry(
@@ -1407,77 +1547,70 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           cutLen,
           52,
           1,
-          isCutaway,
-          isCutaway ? thetaStart : 0,
-          isCutaway ? thetaLength : Math.PI * 2
+          true,
+          thetaStart,
+          thetaLength
         );
         cylGeo.rotateZ(Math.PI / 2);
-        const cylMesh = new THREE.Mesh(cylGeo, isCutaway ? shellTintMat : hullOuterMat);
+        const cylMesh = new THREE.Mesh(cylGeo, shellTintMat);
         cylMesh.position.x = cutMidX;
         cylMesh.castShadow = true;
         cylMesh.receiveShadow = true;
         cylMesh.userData = { moduleId: mod.id };
-        modGroup.add(cylMesh);
+        cutawayLayer.add(cylMesh);
 
-        // Quilted interior acoustic liner + thick machined steel cutaway perimeter frame
-        if (isCutaway) {
-          const linerGeo = new THREE.CylinderGeometry(
-            linerR,
-            linerR,
-            cutLen,
-            48,
-            1,
-            true,
-            thetaStart + 0.012,
-            thetaLength - 0.024
+        const linerGeo = new THREE.CylinderGeometry(
+          linerR,
+          linerR,
+          cutLen,
+          48,
+          1,
+          true,
+          thetaStart + 0.012,
+          thetaLength - 0.024
+        );
+        linerGeo.rotateZ(Math.PI / 2);
+        const linerMesh = new THREE.Mesh(linerGeo, isDamaged ? shellTintMat : innerLinerMat);
+        linerMesh.position.x = cutMidX;
+        cutawayLayer.add(linerMesh);
+
+        for (const edgeTheta of [thetaStart, thetaBottom]) {
+          const rimR = radius - 0.048;
+          const edgeRim = new THREE.Mesh(
+            new THREE.BoxGeometry(cutLen + 0.04, 0.065, 0.125),
+            titaniumTrimMat
           );
-          linerGeo.rotateZ(Math.PI / 2);
-          const linerMesh = new THREE.Mesh(
-            linerGeo,
-            isDamaged ? shellTintMat : innerLinerMat
-          );
-          linerMesh.position.x = cutMidX;
-          modGroup.add(linerMesh);
-
-          // Upper & lower longitudinal machined steel cutaway edge rim bars sealing the wall thickness
-          for (const edgeTheta of [thetaStart, thetaBottom]) {
-            const rimR = radius - 0.048;
-            const edgeRim = new THREE.Mesh(
-              new THREE.BoxGeometry(cutLen + 0.04, 0.065, 0.125),
-              titaniumTrimMat
-            );
-            edgeRim.position.set(cutMidX, rimR * Math.sin(edgeTheta), rimR * Math.cos(edgeTheta));
-            edgeRim.rotation.x = -edgeTheta;
-            modGroup.add(edgeRim);
-          }
-
-          // Vertical curved cutaway jamb faces closing wall cavity at left & right of cutaway opening
-          const jambMat = new THREE.MeshPhysicalMaterial({
-            color: 0x9aa9bc,
-            roughness: 0.25,
-            metalness: 0.9,
-            side: THREE.DoubleSide,
-          });
-          for (const jambX of [cutStartX, cutEndX]) {
-            const jambFaceGeo = new THREE.RingGeometry(linerR, radius + 0.008, 48, 1, thetaStart, thetaLength);
-            jambFaceGeo.rotateY(-Math.PI / 2);
-            const jambFace = new THREE.Mesh(jambFaceGeo, jambMat);
-            jambFace.position.x = jambX;
-            modGroup.add(jambFace);
-
-            const jambArchGeo = new THREE.TorusGeometry(radius + 0.018, 0.046, 12, 48);
-            jambArchGeo.rotateY(Math.PI / 2);
-            const jambArch = new THREE.Mesh(jambArchGeo, titaniumTrimMat);
-            jambArch.position.x = jambX;
-            modGroup.add(jambArch);
-          }
+          edgeRim.position.set(cutMidX, rimR * Math.sin(edgeTheta), rimR * Math.cos(edgeTheta));
+          edgeRim.rotation.x = -edgeTheta;
+          cutawayLayer.add(edgeRim);
         }
 
-        // Exterior structural hull frame rings + interior machined steel arch ribs
+        const jambMat = new THREE.MeshStandardMaterial({
+          map: textures.brushedMetalTex,
+          color: 0xbcd8f6,
+          roughness: 0.78,
+          metalness: 0.16,
+          envMapIntensity: 0,
+          side: THREE.DoubleSide,
+        });
+        for (const jambX of [cutStartX, cutEndX]) {
+          const jambFaceGeo = new THREE.RingGeometry(linerR, radius + 0.008, 48, 1, thetaStart, thetaLength);
+          jambFaceGeo.rotateY(-Math.PI / 2);
+          const jambFace = new THREE.Mesh(jambFaceGeo, jambMat);
+          jambFace.position.x = jambX;
+          cutawayLayer.add(jambFace);
+
+          const jambArchGeo = new THREE.TorusGeometry(radius + 0.018, 0.046, 12, 48);
+          jambArchGeo.rotateY(Math.PI / 2);
+          const jambArch = new THREE.Mesh(jambArchGeo, titaniumTrimMat);
+          jambArch.position.x = jambX;
+          cutawayLayer.add(jambArch);
+        }
+
         const ringCount = Math.max(5, Math.floor(mod.length / 1.75));
         for (let r = 0; r <= ringCount; r++) {
           const rx = -mod.length / 2 + (r / ringCount) * mod.length;
-          const inCutBay = isCutaway && rx > cutStartX + 0.18 && rx < cutEndX - 0.18;
+          const inCutBay = rx > cutStartX + 0.18 && rx < cutEndX - 0.18;
           const isEndRing = r === 0 || r === ringCount;
           const outerRingGeo = new THREE.TorusGeometry(
             radius + 0.028,
@@ -1488,12 +1621,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           );
           outerRingGeo.rotateY(-Math.PI / 2);
           if (inCutBay) outerRingGeo.rotateX(-thetaStart);
-          const outerRing = new THREE.Mesh(
-            outerRingGeo,
-            isEndRing ? titaniumTrimMat : ringMat
-          );
+          const outerRing = new THREE.Mesh(outerRingGeo, isEndRing ? titaniumTrimMat : ringMat);
           outerRing.position.x = rx;
-          modGroup.add(outerRing);
+          cutawayLayer.add(outerRing);
 
           if (inCutBay) {
             const innerArchGeo = new THREE.TorusGeometry(
@@ -1507,46 +1637,89 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             innerArchGeo.rotateX(-(thetaStart + 0.01));
             const innerArch = new THREE.Mesh(innerArchGeo, titaniumTrimMat);
             innerArch.position.x = rx;
-            modGroup.add(innerArch);
+            cutawayLayer.add(innerArch);
           }
         }
 
-        // Flush brushed dorsal equipment spine + warm interior overhead ceiling light diffuser
+        // Upper dorsal spine & ceiling LED (explodes upward)
+        const cylUpperGroup = registerExplode(new THREE.Group(), new THREE.Vector3(0, 1.75, 0));
         const spine = new THREE.Mesh(
           new THREE.BoxGeometry(mod.length - 0.24, 0.1, 0.4),
           ringMat
         );
         spine.position.set(0, radius + 0.025, -0.14);
-        modGroup.add(spine);
+        cylUpperGroup.add(spine);
 
-        if (isCutaway) {
-          const ceilingLed = new THREE.Mesh(
-            new THREE.BoxGeometry(cutLen - 0.36, 0.04, 0.15),
-            ledStripMat
+        const ceilingLed = new THREE.Mesh(
+          new THREE.BoxGeometry(cutLen - 0.36, 0.04, 0.15),
+          ledStripMat
+        );
+        ceilingLed.position.set(cutMidX, radius * 0.87, -radius * 0.14);
+        cylUpperGroup.add(ceilingLed);
+        cutawayLayer.add(cylUpperGroup);
+
+        // Lower sub-floor cradle rails (explodes downward on guide rods)
+        const cylLowerCradle = registerExplode(
+          new THREE.Group(),
+          new THREE.Vector3(0, -1.55, 0),
+          { showOnlyExploded: true }
+        );
+        for (const kz of [-radius * 0.44, radius * 0.44]) {
+          const keelRail = new THREE.Mesh(
+            new THREE.BoxGeometry(mod.length * 0.86, 0.14, 0.22),
+            ringMat
           );
-          ceilingLed.position.set(cutMidX, radius * 0.87, -radius * 0.14);
-          modGroup.add(ceilingLed);
+          keelRail.position.set(0, -radius - 0.06, kz);
+          cylLowerCradle.add(keelRail);
         }
+        for (const kx of [-mod.length * 0.34, 0, mod.length * 0.34]) {
+          const crossSaddle = new THREE.Mesh(
+            new THREE.BoxGeometry(0.18, 0.12, radius * 1.1),
+            titaniumTrimMat
+          );
+          crossSaddle.position.set(kx, -radius - 0.08, 0);
+          cylLowerCradle.add(crossSaddle);
+        }
+        cutawayLayer.add(cylLowerCradle);
 
-        // Deep concave recessed circular pressure bulkheads + gold anodized trim bands (left & right ends)
-        const recessedBayMat = new THREE.MeshPhysicalMaterial({
-          color: 0xbac6d6,
-          roughness: 0.25,
-          metalness: 0.92,
-          anisotropy: 0.6,
-          side: THREE.DoubleSide,
-          envMapIntensity: 1.3,
+        const cylRods = registerExplode(new THREE.Group(), new THREE.Vector3(0, 0, 0), {
+          showOnlyExploded: true,
+          scaleYWithExplode: true,
         });
-        const copperPipeMat = new THREE.MeshPhysicalMaterial({
-          color: 0xa44a32,
-          roughness: 0.3,
-          metalness: 0.88,
+        const cylRodLen = radius * 2 + 3.35;
+        for (const rx of [-mod.length * 0.34, mod.length * 0.34]) {
+          for (const rz of [-radius * 0.44, radius * 0.44]) {
+            const rod = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.028, 0.028, cylRodLen, 8),
+              guideRodMat
+            );
+            rod.position.set(rx, 0.1, rz);
+            cylRods.add(rod);
+          }
+        }
+        cutawayLayer.add(cylRods);
+
+        registerExplode(upperHwGroup, new THREE.Vector3(0, 1.75, 0));
+        registerExplode(lowerHwGroup, new THREE.Vector3(0, -1.55, 0));
+
+        // Recessed circular docking bulkheads
+        const recessedBayMat = new THREE.MeshStandardMaterial({
+          map: textures.brushedMetalTex,
+          color: 0xc2ddf8,
+          roughness: 0.76,
+          metalness: 0.16,
+          side: THREE.DoubleSide,
+          envMapIntensity: 0,
+        });
+        const copperPipeMat = new THREE.MeshStandardMaterial({
+          color: 0xb85a40,
+          roughness: 0.68,
+          metalness: 0.24,
+          envMapIntensity: 0,
         });
 
         for (const side of [-1, 1]) {
           const endX = side * (mod.length / 2);
-
-          // Sculpted LatheGeometry concave recessed circular docking bay & outer steel flange
           const bayPts = [
             new THREE.Vector2(radius, -0.04),
             new THREE.Vector2(radius * 1.028, -0.02),
@@ -1564,7 +1737,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           bayMesh.receiveShadow = true;
           modGroup.add(bayMesh);
 
-          // Iconic gold anodized end-collar ring wrapping outer end flange
           const goldBand = new THREE.Mesh(
             new THREE.TorusGeometry(radius * 1.015, 0.052, 12, 48),
             brassAnodizedMat
@@ -1573,7 +1745,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           goldBand.position.x = endX + side * 0.08;
           modGroup.add(goldBand);
 
-          // Recessed circular docking hatch bezel + dark pressure plate inside concave bay
           const hatchBezel = new THREE.Mesh(
             new THREE.TorusGeometry(radius * 0.56, 0.046, 12, 36),
             titaniumTrimMat
@@ -1598,7 +1769,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           innerGoldSeal.position.x = endX - side * 0.27;
           modGroup.add(innerGoldSeal);
 
-          // Radial hatch locking spokes inside recessed bay
           for (let sp = 0; sp < 4; sp++) {
             const spoke = new THREE.Mesh(
               new THREE.BoxGeometry(0.04, 0.042, radius * 1.06),
@@ -1609,7 +1779,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             modGroup.add(spoke);
           }
 
-          // Interior bulkhead cap closing inward view of the bay from inside cutaway/walk mode
           const innerCap = new THREE.Mesh(
             new THREE.CircleGeometry(radius * 0.89, 40),
             ringMat
@@ -1619,8 +1788,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           modGroup.add(innerCap);
         }
 
-        // Secondary module left utility manifold piping + pressurized bottles (matching reference)
-        if (isCutaway && modIdx > 0 && leftCollarLen > 0.75) {
+        if (modIdx > 0 && leftCollarLen > 0.75) {
           const pipeBaseX = cutStartX - 0.18;
           const pipeDeckY = envBox.deckOffsetFromCenterY;
           for (const [bz, bh, br] of [
@@ -1632,14 +1800,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               titaniumTrimMat
             );
             bottle.position.set(pipeBaseX, pipeDeckY + bh / 2 + 0.02, bz);
-            modGroup.add(bottle);
+            cutawayLayer.add(bottle);
 
             const cap = new THREE.Mesh(
               new THREE.CylinderGeometry(br * 1.06, br * 1.06, 0.07, 14),
               copperPipeMat
             );
             cap.position.set(pipeBaseX, pipeDeckY + bh + 0.02, bz);
-            modGroup.add(cap);
+            cutawayLayer.add(cap);
           }
           const manifoldTube = new THREE.Mesh(
             new THREE.TorusGeometry(0.45, 0.036, 8, 20, Math.PI * 0.55),
@@ -1647,130 +1815,460 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           );
           manifoldTube.position.set(pipeBaseX + 0.38, pipeDeckY + 0.45, 0.48);
           manifoldTube.rotation.z = Math.PI * 0.95;
-          modGroup.add(manifoldTube);
+          cutawayLayer.add(manifoldTube);
         }
       } else if (mod.shape === 'spherical') {
         const radius = Math.min(mod.length, mod.width, mod.height) / 2;
-        const isCutaway = view3DStyle !== 'exterior';
-        const sphGeo = new THREE.SphereGeometry(
-          radius,
-          40,
-          30,
-          isCutaway ? Math.PI * 0.62 : 0,
-          isCutaway ? Math.PI * 1.15 : Math.PI * 2
+
+        // Exterior full sphere + equatorial gold collar + meridian rib
+        const sphFullMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(radius, 42, 32),
+          isDamaged ? shellTintMat : hullOuterMat
         );
-        const sphMesh = new THREE.Mesh(sphGeo, isCutaway ? shellTintMat : hullOuterMat);
-        sphMesh.castShadow = true;
-        sphMesh.userData = { moduleId: mod.id };
-        modGroup.add(sphMesh);
+        sphFullMesh.castShadow = true;
+        sphFullMesh.userData = { moduleId: mod.id };
+        exteriorLayer.add(sphFullMesh);
 
-        if (isCutaway) {
-          const linerSph = new THREE.Mesh(
-            new THREE.SphereGeometry(radius - 0.1, 36, 28, Math.PI * 0.64, Math.PI * 1.11),
-            isDamaged ? shellTintMat : innerLinerMat
-          );
-          modGroup.add(linerSph);
-        }
-
-        const eqRing = new THREE.Mesh(
+        const extEqRing = new THREE.Mesh(
           new THREE.TorusGeometry(radius + 0.05, 0.09, 12, 48),
           kaptonGoldMat
         );
-        eqRing.rotation.x = Math.PI / 2;
-        modGroup.add(eqRing);
-        const vertRing = new THREE.Mesh(
-          new THREE.TorusGeometry(radius + 0.04, 0.06, 10, 44, isCutaway ? Math.PI * 1.2 : Math.PI * 2),
+        extEqRing.rotation.x = Math.PI / 2;
+        exteriorLayer.add(extEqRing);
+
+        const extVertRing = new THREE.Mesh(
+          new THREE.TorusGeometry(radius + 0.04, 0.06, 10, 44),
           ringMat
         );
-        modGroup.add(vertRing);
+        exteriorLayer.add(extVertRing);
+
+        // Cutaway & Exploded Sphere:
+        // 1) Upper Dome Cap (lifts +2.05m when exploded)
+        const upperThetaEnd = Math.PI * 0.27;
+        const sphUpperDome = registerExplode(new THREE.Group(), new THREE.Vector3(0, 2.05, 0));
+        const upperOuter = new THREE.Mesh(
+          new THREE.SphereGeometry(radius, 40, 16, 0, Math.PI * 2, 0, upperThetaEnd),
+          shellTintMat
+        );
+        upperOuter.castShadow = true;
+        sphUpperDome.add(upperOuter);
+
+        const upperInner = new THREE.Mesh(
+          new THREE.SphereGeometry(radius - 0.1, 36, 14, 0, Math.PI * 2, 0, upperThetaEnd),
+          isDamaged ? shellTintMat : innerLinerMat
+        );
+        sphUpperDome.add(upperInner);
+
+        const upperRimR = radius * Math.sin(upperThetaEnd);
+        const upperRimY = radius * Math.cos(upperThetaEnd);
+        const upperCollarRing = new THREE.Mesh(
+          new THREE.TorusGeometry(upperRimR, 0.06, 12, 48),
+          titaniumTrimMat
+        );
+        upperCollarRing.rotation.x = Math.PI / 2;
+        upperCollarRing.position.y = upperRimY;
+        sphUpperDome.add(upperCollarRing);
+        cutawayLayer.add(sphUpperDome);
+
+        // 2) Middle Rear Cutaway Wall + Equatorial Gold Ring
+        const midCutWall = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            radius,
+            40,
+            20,
+            Math.PI * 0.62,
+            Math.PI * 1.15,
+            upperThetaEnd,
+            Math.PI * 0.39
+          ),
+          shellTintMat
+        );
+        midCutWall.castShadow = true;
+        midCutWall.userData = { moduleId: mod.id };
+        cutawayLayer.add(midCutWall);
+
+        const midInnerWall = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            radius - 0.1,
+            36,
+            18,
+            Math.PI * 0.64,
+            Math.PI * 1.11,
+            upperThetaEnd,
+            Math.PI * 0.39
+          ),
+          isDamaged ? shellTintMat : innerLinerMat
+        );
+        cutawayLayer.add(midInnerWall);
+
+        const eqRing = new THREE.Mesh(
+          new THREE.TorusGeometry(radius + 0.05, 0.085, 12, 48),
+          kaptonGoldMat
+        );
+        eqRing.rotation.x = Math.PI / 2;
+        cutawayLayer.add(eqRing);
+
+        const vertRing = new THREE.Mesh(
+          new THREE.TorusGeometry(radius + 0.04, 0.055, 10, 44, Math.PI * 1.2),
+          ringMat
+        );
+        cutawayLayer.add(vertRing);
+
+        // 3) Lower Hemisphere Satellite Bowl (drops far down -2.5m when exploded!)
+        const lowerThetaStart = Math.PI * 0.66;
+        const sphLowerDome = registerExplode(new THREE.Group(), new THREE.Vector3(0, -2.5, 0));
+        const lowerOuter = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            radius,
+            40,
+            16,
+            0,
+            Math.PI * 2,
+            lowerThetaStart,
+            Math.PI - lowerThetaStart
+          ),
+          isDamaged ? shellTintMat : hullOuterMat
+        );
+        lowerOuter.castShadow = true;
+        sphLowerDome.add(lowerOuter);
+
+        const lowerInner = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            radius - 0.1,
+            36,
+            14,
+            0,
+            Math.PI * 2,
+            lowerThetaStart,
+            Math.PI - lowerThetaStart
+          ),
+          isDamaged ? shellTintMat : innerLinerMat
+        );
+        sphLowerDome.add(lowerInner);
+
+        const lowerRimR = radius * Math.sin(lowerThetaStart);
+        const lowerRimY = radius * Math.cos(lowerThetaStart);
+        const lowerCollarRing = new THREE.Mesh(
+          new THREE.TorusGeometry(lowerRimR, 0.068, 12, 48),
+          brassAnodizedMat
+        );
+        lowerCollarRing.rotation.x = Math.PI / 2;
+        lowerCollarRing.position.y = lowerRimY;
+        sphLowerDome.add(lowerCollarRing);
+
+        // Lower propulsion / utility service pod beneath bottom bowl
+        const bottomPod = new THREE.Mesh(
+          new THREE.CylinderGeometry(radius * 0.32, radius * 0.24, 0.58, 24),
+          ringMat
+        );
+        bottomPod.position.y = -radius - 0.22;
+        sphLowerDome.add(bottomPod);
+
+        const bottomGoldRing = new THREE.Mesh(
+          new THREE.TorusGeometry(radius * 0.33, 0.045, 10, 28),
+          brassAnodizedMat
+        );
+        bottomGoldRing.rotation.x = Math.PI / 2;
+        bottomGoldRing.position.y = -radius - 0.05;
+        sphLowerDome.add(bottomGoldRing);
+        cutawayLayer.add(sphLowerDome);
+
+        // 4) Connecting structural vertical guide rods & intermediate ring frames when exploded
+        const sphRods = registerExplode(new THREE.Group(), new THREE.Vector3(0, -0.22, 0), {
+          showOnlyExploded: true,
+          scaleYWithExplode: true,
+        });
+        const rodCircleR = radius * 0.68;
+        const sphRodLen = radius * 1.15 + 4.55;
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2 + Math.PI / 6;
+          const rod = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.036, 0.036, sphRodLen, 10),
+            guideRodMat
+          );
+          rod.position.set(Math.cos(ang) * rodCircleR, 0, Math.sin(ang) * rodCircleR);
+          sphRods.add(rod);
+        }
+        for (const ringY of [-radius * 0.55 - 1.05, radius * 0.55 + 0.85]) {
+          const frameRing = new THREE.Mesh(
+            new THREE.TorusGeometry(rodCircleR, 0.044, 10, 42),
+            titaniumTrimMat
+          );
+          frameRing.rotation.x = Math.PI / 2;
+          frameRing.position.y = ringY;
+          sphRods.add(frameRing);
+        }
+        cutawayLayer.add(sphRods);
+
+        registerExplode(upperHwGroup, new THREE.Vector3(0, 2.05, 0));
+        registerExplode(lowerHwGroup, new THREE.Vector3(0, -2.5, 0));
       } else {
-        const isCutaway = view3DStyle !== 'exterior';
+        // Rectangular & Square modules: proper aerospace roof canopy, end frames, lower skid chassis, & full animated explosion
         const boxGeo = new THREE.BoxGeometry(mod.length, mod.height, mod.width);
-        if (isCutaway) {
-          modGroup.add(
-            new THREE.LineSegments(
-              new THREE.EdgesGeometry(boxGeo),
-              new THREE.LineBasicMaterial({
-                color: isDamaged
-                  ? theme === 'light'
-                    ? 0xdc2626
-                    : 0xdc6262
-                  : theme === 'light'
-                  ? 0x2b82d9
-                  : 0x6b9fe8,
-                transparent: true,
-                opacity: 0.7,
-              })
-            )
-          );
-          const backWall = new THREE.Mesh(
-            new THREE.BoxGeometry(mod.length, mod.height, 0.16),
-            shellTintMat
-          );
-          backWall.position.z = -mod.width / 2;
-          backWall.userData = { moduleId: mod.id };
-          modGroup.add(backWall);
+        const boxMesh = new THREE.Mesh(boxGeo, isDamaged ? shellTintMat : hullOuterMat);
+        boxMesh.castShadow = true;
+        boxMesh.receiveShadow = true;
+        boxMesh.userData = { moduleId: mod.id };
+        exteriorLayer.add(boxMesh);
 
-          const innerBack = new THREE.Mesh(
-            new THREE.BoxGeometry(mod.length - 0.16, mod.height - 0.2, 0.04),
-            new THREE.MeshStandardMaterial({ map: textures.linerTex, roughness: 0.6 })
+        for (const sx of [-1, 1]) {
+          const band = new THREE.Mesh(
+            new THREE.BoxGeometry(0.28, mod.height + 0.08, mod.width + 0.08),
+            kaptonGoldMat
           );
-          innerBack.position.z = -mod.width / 2 + 0.1;
-          modGroup.add(innerBack);
+          band.position.x = sx * (mod.length / 2 - 0.22);
+          exteriorLayer.add(band);
+        }
 
-          // Structural side pilasters
-          for (const px of [-mod.length / 2 + 0.12, 0, mod.length / 2 - 0.12]) {
-            const pilaster = new THREE.Mesh(
-              new THREE.BoxGeometry(0.18, mod.height, 0.24),
-              ringMat
-            );
-            pilaster.position.set(px, 0, -mod.width / 2 + 0.08);
-            modGroup.add(pilaster);
-          }
-
-          const roofCap = new THREE.Mesh(
-            new THREE.BoxGeometry(mod.length, 0.14, mod.width),
-            new THREE.MeshStandardMaterial({
-              color: 0x94a3b8,
+        // Cutaway & Exploded structural frame
+        cutawayLayer.add(
+          new THREE.LineSegments(
+            new THREE.EdgesGeometry(boxGeo),
+            new THREE.LineBasicMaterial({
+              color: isDamaged
+                ? theme === 'light'
+                  ? 0xdc2626
+                  : 0xdc6262
+                : theme === 'light'
+                ? 0x2b82d9
+                : 0x6b9fe8,
               transparent: true,
-              opacity: 0.16,
-              roughness: 0.35,
+              opacity: 0.45,
             })
-          );
-          roofCap.position.y = mod.height / 2 + (view3DStyle === 'exploded' ? 1.15 : 0);
-          roofCap.userData = { ignoreRaycast: true };
-          modGroup.add(roofCap);
-        } else {
-          const boxMesh = new THREE.Mesh(boxGeo, hullOuterMat);
-          boxMesh.castShadow = true;
-          boxMesh.receiveShadow = true;
-          boxMesh.userData = { moduleId: mod.id };
-          modGroup.add(boxMesh);
+          )
+        );
 
-          // Corner armor trim ribs
-          for (const sx of [-1, 1]) {
-            const band = new THREE.Mesh(
-              new THREE.BoxGeometry(0.28, mod.height + 0.08, mod.width + 0.08),
-              kaptonGoldMat
+        // Rear solid light-blue wall + metallic inner acoustic liner
+        const backWall = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length, mod.height, 0.16),
+          shellTintMat
+        );
+        backWall.position.z = -mod.width / 2;
+        backWall.castShadow = true;
+        backWall.receiveShadow = true;
+        backWall.userData = { moduleId: mod.id };
+        cutawayLayer.add(backWall);
+
+        const innerBack = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length - 0.16, mod.height - 0.18, 0.04),
+          innerFlatWallMat
+        );
+        innerBack.position.z = -mod.width / 2 + 0.1;
+        cutawayLayer.add(innerBack);
+
+        // Left & Right structural partial end walls & corner columns + gold end trim collars
+        const endWallDepth = mod.width * 0.46;
+        for (const sx of [-1, 1]) {
+          const endX = sx * (mod.length / 2);
+          const endWall = new THREE.Mesh(
+            new THREE.BoxGeometry(0.16, mod.height, endWallDepth),
+            isDamaged ? shellTintMat : hullOuterMat
+          );
+          endWall.position.set(endX, 0, -mod.width / 2 + endWallDepth / 2);
+          endWall.castShadow = true;
+          cutawayLayer.add(endWall);
+
+          const endInner = new THREE.Mesh(
+            new THREE.BoxGeometry(0.04, mod.height - 0.18, endWallDepth - 0.12),
+            innerFlatWallMat
+          );
+          endInner.position.set(endX - sx * 0.1, 0, -mod.width / 2 + endWallDepth / 2 + 0.04);
+          cutawayLayer.add(endInner);
+
+          // Front corner structural pillar
+          const frontPost = new THREE.Mesh(
+            new THREE.BoxGeometry(0.22, mod.height + 0.04, 0.22),
+            titaniumTrimMat
+          );
+          frontPost.position.set(endX - sx * 0.05, 0, mod.width / 2 - 0.05);
+          cutawayLayer.add(frontPost);
+
+          // Recessed side docking collar ring on end walls
+          const sideCollar = new THREE.Mesh(
+            new THREE.TorusGeometry(Math.min(mod.height * 0.3, 0.95), 0.06, 10, 28),
+            brassAnodizedMat
+          );
+          sideCollar.rotation.y = Math.PI / 2;
+          sideCollar.position.set(endX + sx * 0.1, -0.1, -mod.width * 0.22);
+          cutawayLayer.add(sideCollar);
+        }
+
+        // Structural rear pilasters
+        for (const px of [-mod.length / 2 + 0.12, 0, mod.length / 2 - 0.12]) {
+          const pilaster = new THREE.Mesh(
+            new THREE.BoxGeometry(0.2, mod.height + 0.04, 0.24),
+            ringMat
+          );
+          pilaster.position.set(px, 0, -mod.width / 2 + 0.06);
+          cutawayLayer.add(pilaster);
+        }
+
+        // 1) Top Ribbed Aerospace Roof Canopy Frame (sits cleanly on top in cutaway, lifts +2.25m in exploded!)
+        const boxRoofGroup = registerExplode(new THREE.Group(), new THREE.Vector3(0, 2.25, 0));
+        const roofY = mod.height / 2 + 0.06;
+
+        for (const sz of [-mod.width / 2 + 0.08, mod.width / 2 - 0.08]) {
+          const longBeam = new THREE.Mesh(
+            new THREE.BoxGeometry(mod.length + 0.22, 0.14, 0.22),
+            titaniumTrimMat
+          );
+          longBeam.position.set(0, roofY, sz);
+          boxRoofGroup.add(longBeam);
+        }
+        for (const sx of [-mod.length / 2, mod.length / 2]) {
+          const endBeam = new THREE.Mesh(
+            new THREE.BoxGeometry(0.22, 0.14, mod.width + 0.18),
+            titaniumTrimMat
+          );
+          endBeam.position.set(sx, roofY, 0);
+          boxRoofGroup.add(endBeam);
+        }
+
+        const ribCount = Math.max(4, Math.floor(mod.length / 2.4));
+        for (let r = 1; r < ribCount; r++) {
+          const rx = -mod.length / 2 + (r / ribCount) * mod.length;
+          const crossRib = new THREE.Mesh(
+            new THREE.BoxGeometry(0.14, 0.11, mod.width + 0.06),
+            ringMat
+          );
+          crossRib.position.set(rx, roofY + 0.01, 0);
+          boxRoofGroup.add(crossRib);
+        }
+
+        const roofSpine = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length - 0.18, 0.13, Math.min(0.65, mod.width * 0.12)),
+          ringMat
+        );
+        roofSpine.position.set(0, roofY + 0.04, -Math.min(0.45, mod.width * 0.08));
+        boxRoofGroup.add(roofSpine);
+
+        for (const sz of [-mod.width / 2 - 0.02, mod.width / 2 + 0.02]) {
+          const gRail = new THREE.Mesh(
+            new THREE.BoxGeometry(mod.length + 0.24, 0.045, 0.055),
+            brassAnodizedMat
+          );
+          gRail.position.set(0, roofY - 0.06, sz);
+          boxRoofGroup.add(gRail);
+        }
+        for (const sx of [-mod.length / 2 - 0.08, mod.length / 2 + 0.08]) {
+          const gSideRail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.055, 0.045, mod.width + 0.08),
+            brassAnodizedMat
+          );
+          gSideRail.position.set(sx, roofY - 0.06, 0);
+          boxRoofGroup.add(gSideRail);
+        }
+
+        const roofLed = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length * 0.72, 0.04, 0.18),
+          ledStripMat
+        );
+        roofLed.position.set(0, roofY - 0.07, 0);
+        boxRoofGroup.add(roofLed);
+
+        const skylightGlass = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length - 0.28, 0.03, mod.width - 0.28),
+          new THREE.MeshStandardMaterial({
+            color: 0x93c5fd,
+            transparent: true,
+            opacity: 0.14,
+            roughness: 0.65,
+            depthWrite: false,
+            envMapIntensity: 0,
+          })
+        );
+        skylightGlass.position.set(0, roofY + 0.02, 0);
+        skylightGlass.userData = { ignoreRaycast: true };
+        boxRoofGroup.add(skylightGlass);
+        cutawayLayer.add(boxRoofGroup);
+
+        // 2) Lower Sub-Floor Utility Skid Chassis (drops -1.55m when exploded)
+        const boxLowerChassis = registerExplode(new THREE.Group(), new THREE.Vector3(0, -1.55, 0));
+        const baseY = -mod.height / 2 - 0.12;
+        for (const sz of [-mod.width * 0.36, mod.width * 0.36]) {
+          const skidBeam = new THREE.Mesh(
+            new THREE.BoxGeometry(mod.length + 0.22, 0.16, 0.28),
+            ringMat
+          );
+          skidBeam.position.set(0, baseY, sz);
+          boxLowerChassis.add(skidBeam);
+        }
+        for (const sx of [-mod.length * 0.42, 0, mod.length * 0.42]) {
+          const crossBeam = new THREE.Mesh(
+            new THREE.BoxGeometry(0.24, 0.14, mod.width + 0.14),
+            titaniumTrimMat
+          );
+          crossBeam.position.set(sx, baseY - 0.02, 0);
+          boxLowerChassis.add(crossBeam);
+        }
+        const frontSillTrim = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length + 0.16, 0.12, 0.16),
+          brassAnodizedMat
+        );
+        frontSillTrim.position.set(0, baseY + 0.06, mod.width / 2 + 0.04);
+        boxLowerChassis.add(frontSillTrim);
+        cutawayLayer.add(boxLowerChassis);
+
+        // 3) Front Cutaway Portal Frame (slides +1.45m forward when exploded)
+        const boxFrontFrame = registerExplode(
+          new THREE.Group(),
+          new THREE.Vector3(0, 0, 1.45),
+          { showOnlyExploded: true }
+        );
+        const frontZ = mod.width / 2 + 0.05;
+        for (const fy of [-mod.height / 2 + 0.08, mod.height / 2 - 0.08]) {
+          const tie = new THREE.Mesh(
+            new THREE.BoxGeometry(mod.length + 0.08, 0.1, 0.1),
+            titaniumTrimMat
+          );
+          tie.position.set(0, fy, frontZ);
+          boxFrontFrame.add(tie);
+        }
+        for (const fx of [-mod.length / 2, mod.length / 2]) {
+          const st = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, mod.height, 0.1),
+            brassAnodizedMat
+          );
+          st.position.set(fx, 0, frontZ);
+          boxFrontFrame.add(st);
+        }
+        cutawayLayer.add(boxFrontFrame);
+
+        // 4) Vertical Corner Connecting Guide Rods (visible when exploded)
+        const boxRods = registerExplode(new THREE.Group(), new THREE.Vector3(0, 0.35, 0), {
+          showOnlyExploded: true,
+          scaleYWithExplode: true,
+        });
+        const boxRodLen = mod.height + 3.95;
+        for (const rx of [-mod.length / 2 + 0.06, mod.length / 2 - 0.06]) {
+          for (const rz of [-mod.width / 2 + 0.06, mod.width / 2 - 0.06]) {
+            const rod = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.036, 0.036, boxRodLen, 10),
+              guideRodMat
             );
-            band.position.x = sx * (mod.length / 2 - 0.22);
-            modGroup.add(band);
+            rod.position.set(rx, 0, rz);
+            boxRods.add(rod);
           }
         }
+        cutawayLayer.add(boxRods);
+
+        registerExplode(upperHwGroup, new THREE.Vector3(0, 2.25, 0));
+        registerExplode(lowerHwGroup, new THREE.Vector3(0, -1.55, 0));
       }
 
-      // Deck Floor + Sub-floor utility frame
+      // Deck Floor (always visible, bright non-glaring metallic floor)
       textures.floorTex.repeat.set(
         Math.max(1, Math.round(envBox.halfLength * 0.8)),
         Math.max(1, Math.round(envBox.halfWidth * 0.8))
       );
       const deck = new THREE.Mesh(
         new THREE.BoxGeometry(envBox.halfLength * 2 - 0.04, 0.14, envBox.halfWidth * 2 - 0.04),
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           map: textures.floorTex,
-          roughness: 0.36,
-          metalness: 0.72,
-          anisotropy: 0.4,
+          color: 0xdce6f2,
+          roughness: 0.78,
+          metalness: 0.16,
+          envMapIntensity: 0,
         })
       );
       deck.position.y = envBox.deckOffsetFromCenterY - 0.07;
@@ -1778,16 +2276,26 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       deck.userData = { moduleId: mod.id };
       modGroup.add(deck);
 
-      if (isSelectedMod) {
-        modGroup.add(
-          new THREE.LineSegments(
-            new THREE.EdgesGeometry(
-              new THREE.BoxGeometry(mod.length + 0.34, mod.height + 0.34, mod.width + 0.34)
-            ),
-            new THREE.LineBasicMaterial({ color: theme === 'light' ? 0x2b82d9 : 0x6b9fe8 })
-          )
-        );
+      // Per-module bright overhead interior lights (evenly lights front & back rows of zones)
+      if (!compact) {
+        const ceilingY = envBox.deckOffsetFromCenterY + Math.min(2.15, envBox.maxHeight - 0.15);
+        for (const lx of [-envBox.halfLength * 0.42, envBox.halfLength * 0.42]) {
+          const fillPt = new THREE.PointLight(0xfffef8, 1.35, 18, 0.75);
+          fillPt.position.set(lx, ceilingY, 0.35);
+          modGroup.add(fillPt);
+        }
       }
+
+      const modOutline = new THREE.LineSegments(
+        new THREE.EdgesGeometry(
+          new THREE.BoxGeometry(mod.length + 0.34, mod.height + 0.34, mod.width + 0.34)
+        ),
+        new THREE.LineBasicMaterial({ color: theme === 'light' ? 0x2b82d9 : 0x6b9fe8 })
+      );
+      modOutline.visible = false;
+      modOutline.userData = { ignoreRaycast: true };
+      moduleOutlines.set(mod.id, modOutline);
+      modGroup.add(modOutline);
 
       if (env === 'moon' || env === 'mars') {
         const legHeight = Math.max(0.4, 2.55 + envBox.deckOffsetFromCenterY - 0.1);
@@ -1799,49 +2307,51 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             );
             strut.position.set(lx, envBox.deckOffsetFromCenterY - legHeight / 2 - 0.05, lz);
             strut.castShadow = true;
-            modGroup.add(strut);
+            lowerHwGroup.add(strut);
 
             const collar = new THREE.Mesh(
               new THREE.CylinderGeometry(0.18, 0.18, 0.16, 12),
               kaptonGoldMat
             );
             collar.position.set(lx, envBox.deckOffsetFromCenterY - 0.25, lz);
-            modGroup.add(collar);
+            lowerHwGroup.add(collar);
 
             const footpad = new THREE.Mesh(
               new THREE.CylinderGeometry(0.36, 0.44, 0.12, 16),
               titaniumTrimMat
             );
             footpad.position.set(lx, envBox.deckOffsetFromCenterY - legHeight, lz);
-            modGroup.add(footpad);
+            lowerHwGroup.add(footpad);
           }
         }
         if (modIdx === 0) {
-          buildSurfaceCommsRoofArray(modGroup, mod.length, mod.height, textures);
+          buildSurfaceCommsRoofArray(upperHwGroup, mod.length, mod.height, textures);
         }
       } else if (modIdx === 0) {
-        buildOrbitalSatelliteHardware(modGroup, mod.length, mod.height, textures);
+        buildOrbitalSatelliteHardware(modGroup, mod.length, mod.height, textures, {
+          width: mod.width,
+          shape: mod.shape,
+          upperGroup: upperHwGroup,
+          lowerGroup: lowerHwGroup,
+        });
       } else {
-        // Secondary module sleek low-profile dorsal spine rail (clean metallic silhouette)
         const subSpine = new THREE.Mesh(
           new THREE.BoxGeometry(mod.length * 0.68, 0.08, 0.26),
           titaniumTrimMat
         );
         subSpine.position.set(0, mod.height * 0.5 + 0.06, -0.18);
-        modGroup.add(subSpine);
+        upperHwGroup.add(subSpine);
       }
 
-      // Interior Zones (Detailed 5-12 part dioramas)
+      // Interior Zones (built once per design change; conflict & selection update in-place in <1ms)
       for (const zone of modZones) {
-        const hasCrit = criticalZoneIds.has(zone.id);
-        const hasWarn = warningZoneIds.has(zone.id);
         const zGroup = buildDetailedZoneDiorama(
           zone,
           env,
-          selectedZoneId === zone.id,
-          hasCrit,
-          hasWarn,
-          conflictFocusOnly,
+          false,
+          false,
+          false,
+          false,
           textures,
           {
             moduleHeight: mod.height,
@@ -1854,7 +2364,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         modGroup.add(zGroup);
       }
 
-      // Hatches (clean clickable bulkhead targets without glowing neon green/blue wall slabs)
+      // Hatches
       const modHatches = design.hatches.filter((h) => h.moduleId === mod.id);
       for (const hatch of modHatches) {
         const isBlocked = blockedHatchSet.has(hatch.id);
@@ -1912,7 +2422,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       habitatRoot.add(modGroup);
     });
 
-    // Connecting Tunnels seating cleanly into recessed module docking bays
+    // Connecting Tunnels
     const getOuterExtentAlongDir = (mod: ModuleSpec, u: THREE.Vector3) => {
       if (mod.shape === 'spherical') {
         return Math.min(mod.length, mod.width, mod.height) / 2;
@@ -1924,7 +2434,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
 
     for (const conn of design.connections) {
-      if (conn.status === 'detached' || view3DStyle === 'exploded') continue;
+      if (conn.status === 'detached') continue;
       const mA = design.modules.find((m) => m.id === conn.fromModuleId);
       const mB = design.modules.find((m) => m.id === conn.toModuleId);
       if (!mA || !mB) continue;
@@ -1946,35 +2456,27 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       const isConnFault = conn.status === 'failed' || conn.status === 'blocked';
       const isConnClosed = conn.status === 'closed';
-      const tunnelMat = new THREE.MeshPhysicalMaterial({
+      const tunnelMat = new THREE.MeshStandardMaterial({
         map: textures.hullTex,
         normalMap: textures.hullNormalTex,
         normalScale: new THREE.Vector2(0.7, 0.7),
-        color: isConnFault ? 0xdc6262 : isConnClosed ? 0xd9a441 : 0xffffff,
-        roughness: 0.34,
-        metalness: 0.88,
-        anisotropy: 0.55,
+        color: isConnFault ? 0xdc6262 : isConnClosed ? 0xd9a441 : 0xe8f3ff,
+        roughness: 0.8,
+        metalness: 0.14,
+        envMapIntensity: 0,
       });
 
-      const tunnelGroup = new THREE.Group();
+      const tunnelGroup = registerLayer(new THREE.Group(), 'connected');
       tunnelGroup.position.copy(startPt).lerp(endPt, 0.5);
       tunnelGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), u);
 
       const tunnelRadius = 0.94;
       const tunnel = new THREE.Mesh(
-        new THREE.CylinderGeometry(
-          tunnelRadius,
-          tunnelRadius,
-          tunnelLen,
-          36,
-          1,
-          false
-        ),
+        new THREE.CylinderGeometry(tunnelRadius, tunnelRadius, tunnelLen, 36, 1, false),
         tunnelMat
       );
       tunnelGroup.add(tunnel);
 
-      // Central metallic corrugated adapter sleeve + twin gold docking flange collars & clamp lugs
       const bellowsSteps = Math.max(4, Math.round(visibleCollarSpan / 0.26));
       for (let r = 0; r <= bellowsSteps; r++) {
         const yOff = -visibleCollarSpan * 0.5 + (r / bellowsSteps) * visibleCollarSpan;
@@ -1994,7 +2496,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
 
       const centerBand = new THREE.Mesh(
-        new THREE.CylinderGeometry(tunnelRadius + 0.065, tunnelRadius + 0.065, Math.min(0.28, visibleCollarSpan * 0.28), 32),
+        new THREE.CylinderGeometry(
+          tunnelRadius + 0.065,
+          tunnelRadius + 0.065,
+          Math.min(0.28, visibleCollarSpan * 0.28),
+          32
+        ),
         kaptonGoldMat
       );
       tunnelGroup.add(centerBand);
@@ -2017,8 +2524,141 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       habitatRoot.add(tunnelGroup);
     }
 
-    requestRender();
-  }, [design, score, view3DStyle, conflictFocusOnly, selectedModuleId, selectedZoneId, showLabels3D, theme]);
+    // Bind fast in-place handlers for view mode and conflict/selection toggles
+    ctx.applyViewStyle = (style: View3DStyle) => {
+      for (let i = 0; i < viewLayers.length; i++) {
+        const entry = viewLayers[i];
+        if (entry.layer === 'exterior') {
+          entry.obj.visible = style === 'exterior';
+        } else if (entry.layer === 'cutaway') {
+          entry.obj.visible = style !== 'exterior';
+        } else {
+          entry.obj.visible = style !== 'exploded';
+        }
+      }
+      design.modules.forEach((mod, modIdx) => {
+        const offsetEntry = moduleOffsets.get(mod.id);
+        if (!offsetEntry) return;
+        const shift =
+          style === 'exploded' ? (modIdx - (design.modules.length - 1) / 2) * 3.4 : 0;
+        offsetEntry.targetX = mod.x + shift;
+      });
+      explodeAnim.target = style === 'exploded' ? 1 : 0;
+      requestRender();
+    };
+
+    ctx.applyConflictAndSelection = () => {
+      const s = propsRef.current.score;
+      const conflictOnly = propsRef.current.conflictFocusOnly;
+      const selZone = propsRef.current.selectedZoneId;
+      const selMod = propsRef.current.selectedModuleId;
+
+      const critSet = new Set<string>([...s.overlappingZoneIds, ...s.outOfBoundsZoneIds]);
+      const warnSet = new Set<string>();
+      for (const issue of s.issues) {
+        for (const id of issue.affectedIds) {
+          if (issue.severity === 'critical') critSet.add(id);
+          else warnSet.add(id);
+        }
+      }
+
+      zoneGroups.forEach((zGroup, zoneId) => {
+        const isSel = selZone === zoneId;
+        const isCrit = critSet.has(zoneId);
+        const isWarn = warnSet.has(zoneId);
+        const dim = conflictOnly && !isCrit && !isWarn && !isSel;
+
+        const ud = zGroup.userData as {
+          padMesh?: THREE.Mesh;
+          padBaseHex?: number;
+          outlineLine?: THREE.LineSegments;
+          zoneMaterials?: Array<{
+            mat: THREE.Material;
+            origOpacity: number;
+            origTransparent: boolean;
+            origDepthWrite: boolean;
+            origEmissiveIntensity: number;
+          }>;
+        };
+
+        if (ud.outlineLine) {
+          ud.outlineLine.visible = isSel || isCrit || isWarn;
+          (ud.outlineLine.material as THREE.LineBasicMaterial).color.setHex(
+            isSel ? 0x38bdf8 : 0xef4444
+          );
+        }
+
+        if (ud.padMesh) {
+          const padMat = ud.padMesh.material as THREE.MeshStandardMaterial;
+          padMat.color.setHex(
+            isCrit || isWarn ? 0xdc6262 : isSel ? 0x38bdf8 : ud.padBaseHex ?? 0x303b4a
+          );
+          padMat.opacity = dim ? 0.08 : isCrit || isWarn || isSel ? 0.54 : 0.42;
+          padMat.depthWrite = false;
+        }
+
+        if (ud.zoneMaterials) {
+          for (let i = 0; i < ud.zoneMaterials.length; i++) {
+            const entry = ud.zoneMaterials[i];
+            const mat = entry.mat;
+            const nextTransparent = dim || entry.origTransparent;
+            if (mat.transparent !== nextTransparent) {
+              mat.transparent = nextTransparent;
+              mat.needsUpdate = true;
+            }
+            mat.opacity = dim ? Math.min(0.16, entry.origOpacity * 0.16) : entry.origOpacity;
+            mat.depthWrite = dim ? false : entry.origDepthWrite;
+            const stdMat = mat as THREE.MeshStandardMaterial;
+            if (typeof stdMat.emissiveIntensity === 'number') {
+              stdMat.emissiveIntensity = dim
+                ? entry.origEmissiveIntensity * 0.12
+                : entry.origEmissiveIntensity;
+            }
+          }
+        }
+      });
+
+      moduleOutlines.forEach((outline, modId) => {
+        outline.visible = selMod === modId && !selZone;
+      });
+
+      const activeMod = design.modules.find((m) => m.id === selMod) ?? design.modules[0];
+      if (activeMod) {
+        const activeEnv = getModuleUsableEnvelope(activeMod);
+        moduleLight.position.set(
+          activeMod.x,
+          activeMod.y + activeEnv.deckOffsetFromCenterY + 1.85,
+          activeMod.z + 0.35
+        );
+      }
+
+      requestRender();
+    };
+
+    ctx.applyViewStyle(currentStyle);
+    ctx.applyConflictAndSelection();
+  }, [design, score, theme, compact]);
+
+  // Effect C: Instant 0ms switch between Exterior / Cutaway / Exploded (with smooth explode animation)
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.applyViewStyle?.(view3DStyle);
+  }, [view3DStyle]);
+
+  // Effect D: Instant <1ms Conflict Focus & Selection update (zero scene rebuild)
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.applyConflictAndSelection?.();
+  }, [conflictFocusOnly, selectedZoneId, selectedModuleId, score, theme]);
+
+  // Effect E: Instant 3D floating label sync
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.updateProjectedLabels?.(false);
+  }, [showLabels3D, conflictFocusOnly, selectedZoneId, view3DStyle]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();

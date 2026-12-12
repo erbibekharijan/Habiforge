@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { soundEngine } from '../audio/soundEngine';
 import { ModuleId, STATION_MODULES } from '../data/modules';
 import { createStationMaterials } from '../three/materials';
@@ -118,17 +117,17 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     const scene = new THREE.Scene();
     scene.background = null;
 
-    // Mandatory studio environment reflection (controlled intensity so soft shadows stay deep & contrasting)
+    // Zero environment reflections on the satellite outer body
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.38;
+    scene.environmentIntensity = 0;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // Balanced Orbital Sunlight + Cool Earthshine Rim with clear silhouette contrast
-    const keyLight = new THREE.DirectionalLight(0xfff4e2, 2.85);
+    // Balanced orbital lighting so the light-blue satellite stands out crisply from dark space with zero glare
+    const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.32);
     keyLight.position.set(8.6, 9.8, 7.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -144,25 +143,16 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     scene.add(keyLight);
     scene.add(keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 0.92);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.58);
     rimLight.position.set(-9.5, -3.5, -8.5);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.15);
+    const fillLight = new THREE.DirectionalLight(0xbfdbfe, 0.42);
     fillLight.position.set(-5.5, -7.5, 5.5);
     scene.add(fillLight);
 
-    const hemiLight = new THREE.HemisphereLight(0x9bbce6, 0x05070b, 0.15);
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3b587a, 0.62);
     scene.add(hemiLight);
-
-    let rectLight: THREE.RectAreaLight | null = null;
-    if (!isSoftwareGl) {
-      RectAreaLightUniformsLib.init();
-      rectLight = new THREE.RectAreaLight(0xdbeafe, 0.19, 6.0, 1.8);
-      rectLight.position.set(-4.2, 5.0, 4.4);
-      rectLight.lookAt(0, 0, 0);
-      scene.add(rectLight);
-    }
 
     // Camera & OrbitControls
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 400);
@@ -188,9 +178,9 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     const station = buildOrbitalStation(materials);
     scene.add(station.root);
 
-    // Subtle 2-pass half-res Gaussian background blur pipeline (GPU only)
-    let bgW = Math.max(256, Math.floor(width * pixelRatio * 0.5));
-    let bgH = Math.max(256, Math.floor(height * pixelRatio * 0.5));
+    // Isotropic circular optical background blur pipeline (0.75x GPU only; keeps blurred stars round)
+    let bgW = Math.max(384, Math.floor(width * pixelRatio * 0.75));
+    let bgH = Math.max(384, Math.floor(height * pixelRatio * 0.75));
     const rtOpts: THREE.RenderTargetOptions = {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
@@ -204,7 +194,9 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     const blurMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null },
-        uStep: { value: new THREE.Vector2(1 / bgW, 0) },
+        uTexel: { value: new THREE.Vector2(1 / bgW, 1 / bgH) },
+        uRadius: { value: 2.2 },
+        uAngleOffset: { value: 0.0 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -215,15 +207,26 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
       `,
       fragmentShader: `
         uniform sampler2D tDiffuse;
-        uniform vec2 uStep;
+        uniform vec2 uTexel;
+        uniform float uRadius;
+        uniform float uAngleOffset;
         varying vec2 vUv;
         void main() {
-          vec4 sum = texture2D(tDiffuse, vUv) * 0.227027;
-          sum += texture2D(tDiffuse, vUv + uStep * 1.384615) * 0.316216;
-          sum += texture2D(tDiffuse, vUv - uStep * 1.384615) * 0.316216;
-          sum += texture2D(tDiffuse, vUv + uStep * 3.230769) * 0.070270;
-          sum += texture2D(tDiffuse, vUv - uStep * 3.230769) * 0.070270;
-          gl_FragColor = sum;
+          vec4 sum = texture2D(tDiffuse, vUv) * 0.16;
+          float totalW = 0.16;
+          for (int i = 0; i < 4; i++) {
+            float a = uAngleOffset + float(i) * 1.5707963;
+            vec2 dir = vec2(cos(a), sin(a)) * uTexel * (uRadius * 0.48);
+            sum += texture2D(tDiffuse, vUv + dir) * 0.11;
+            totalW += 0.11;
+          }
+          for (int i = 0; i < 8; i++) {
+            float a = uAngleOffset + 0.392699 + float(i) * 0.785398;
+            vec2 dir = vec2(cos(a), sin(a)) * uTexel * uRadius;
+            sum += texture2D(tDiffuse, vUv + dir) * 0.05;
+            totalW += 0.05;
+          }
+          gl_FragColor = sum / totalW;
         }
       `,
       depthTest: false,
@@ -386,8 +389,8 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
       renderer.setSize(viewWidth, viewHeight);
       spaceEnv.setPixelRatio(pr);
       if (bgRtA && bgRtB) {
-        bgW = Math.max(256, Math.floor(viewWidth * pr * 0.5));
-        bgH = Math.max(256, Math.floor(viewHeight * pr * 0.5));
+        bgW = Math.max(384, Math.floor(viewWidth * pr * 0.75));
+        bgH = Math.max(384, Math.floor(viewHeight * pr * 0.75));
         bgRtA.setSize(bgW, bgH);
         bgRtB.setSize(bgW, bgH);
       }
@@ -716,12 +719,15 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
 
         quadMesh.material = blurMat;
         blurMat.uniforms.tDiffuse.value = bgRtA.texture;
-        blurMat.uniforms.uStep.value.set(1.45 / bgW, 0);
+        blurMat.uniforms.uTexel.value.set(1 / bgW, 1 / bgH);
+        blurMat.uniforms.uRadius.value = 2.4;
+        blurMat.uniforms.uAngleOffset.value = 0.0;
         renderer.setRenderTarget(bgRtB);
         renderer.render(quadScene, quadCam);
 
         blurMat.uniforms.tDiffuse.value = bgRtB.texture;
-        blurMat.uniforms.uStep.value.set(0, 1.45 / bgH);
+        blurMat.uniforms.uRadius.value = 1.65;
+        blurMat.uniforms.uAngleOffset.value = 0.392699;
         renderer.setRenderTarget(bgRtA);
         renderer.render(quadScene, quadCam);
 

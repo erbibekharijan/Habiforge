@@ -101,7 +101,7 @@ export default function App() {
           {/* Top-Left Brand Lockup */}
           <header className="pointer-events-none fixed top-0 left-0 z-30 px-5 py-5 sm:px-8 sm:py-7">
             <h1 className="font-display text-xl font-semibold tracking-tight text-slate-50 whitespace-nowrap sm:text-2xl">
-              HabitForge
+              HabiForge
             </h1>
             <p className="font-mono-cad mt-0.5 text-[11px] tracking-wide text-slate-400 whitespace-nowrap">
               TeamTritonX.StarForge.26
@@ -137,7 +137,7 @@ export default function App() {
               onClick={handleLaunchClick}
               className="pointer-events-auto flex h-11 cursor-pointer items-center gap-2 border border-white/80 bg-[#F1F5F9] px-6 text-xs font-semibold tracking-wide text-[#04060A] transition-all hover:bg-white active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white whitespace-nowrap"
             >
-              <span>Launch HabitForge</span>
+              <span>Launch HabiForge</span>
               <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>

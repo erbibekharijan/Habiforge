@@ -27,53 +27,46 @@ interface MeteoroidStreak {
   material: THREE.MeshBasicMaterial;
 }
 
-function createStarfieldShader(isHeroGlint: boolean): THREE.ShaderMaterial {
+function createStarfieldShader(softFalloff: number): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uPixelRatio: { value: 1 },
+      uFalloff: { value: softFalloff },
     },
     vertexShader: `
       attribute float aSize;
       attribute float aPhase;
+      attribute float aBrightness;
       varying float vTwinkle;
+      varying float vBrightness;
       uniform float uTime;
       uniform float uPixelRatio;
 
       void main() {
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mvPosition;
-        vTwinkle = 0.78 + 0.22 * sin(uTime * 1.65 + aPhase);
+        vTwinkle = 0.82 + 0.18 * sin(uTime * 1.35 + aPhase);
+        vBrightness = aBrightness;
         gl_PointSize = aSize * uPixelRatio;
       }
     `,
-    fragmentShader: isHeroGlint
-      ? `
-        varying float vTwinkle;
-        void main() {
-          vec2 uv = gl_PointCoord - vec2(0.5);
-          float d = length(uv);
-          float core = smoothstep(0.38, 0.05, d);
-          float crossH = exp(-abs(uv.y) * 26.0) * smoothstep(0.5, 0.0, abs(uv.x));
-          float crossV = exp(-abs(uv.x) * 26.0) * smoothstep(0.5, 0.0, abs(uv.y));
-          float glow = exp(-d * 7.0) * 0.38;
-          float alpha = clamp((core + (crossH + crossV) * 0.55 + glow) * vTwinkle * 0.72, 0.0, 1.0);
-          if (alpha < 0.01) discard;
-          gl_FragColor = vec4(0.96, 0.98, 1.0, alpha);
-        }
-      `
-      : `
-        varying float vTwinkle;
-        void main() {
-          vec2 uv = gl_PointCoord - vec2(0.5);
-          float d = length(uv);
-          float core = smoothstep(0.46, 0.14, d);
-          float glow = exp(-d * 6.0) * 0.48;
-          float alpha = clamp((core + glow) * vTwinkle * 0.76, 0.0, 1.0);
-          if (alpha < 0.01) discard;
-          gl_FragColor = vec4(0.96, 0.98, 1.0, alpha);
-        }
-      `,
+    fragmentShader: `
+      varying float vTwinkle;
+      varying float vBrightness;
+      uniform float uFalloff;
+      void main() {
+        vec2 uv = gl_PointCoord - vec2(0.5);
+        float d = length(uv);
+        if (d >= 0.49) discard;
+        // Pure isotropic radial Gaussian dot (zero square cross or hard edge)
+        float gaussian = exp(-d * d * uFalloff);
+        float edgeFade = smoothstep(0.49, 0.24, d);
+        float alpha = clamp(gaussian * edgeFade * vTwinkle * vBrightness, 0.0, 1.0);
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(0.94, 0.97, 1.0, alpha);
+      }
+    `,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -286,73 +279,130 @@ export function createSpaceEnvironment(): SpaceEnvironment {
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
 
-  // 1. 2,200 pinpoint white stars (r = 105..275)
-  const starCount = 2200;
-  const starPos = new Float32Array(starCount * 3);
-  const starSizes = new Float32Array(starCount);
-  const starPhases = new Float32Array(starCount);
-  for (let i = 0; i < starCount; i++) {
-    const u = Math.random();
-    const v = Math.random();
-    const theta = 2 * Math.PI * u;
-    const phi = Math.acos(2 * v - 1);
-    const r = 105 + Math.random() * 170;
-    starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-    starPos[i * 3 + 1] = r * Math.cos(phi);
-    starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    starSizes[i] = 1.3 + Math.random() * 3.4;
-    starPhases[i] = Math.random() * Math.PI * 2;
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  starGeo.setAttribute('aSize', new THREE.BufferAttribute(starSizes, 1));
-  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhases, 1));
-  const starMat = createStarfieldShader(false);
-  const stars = new THREE.Points(starGeo, starMat);
-  stars.frustumCulled = false;
-  root.add(stars);
-  geometries.push(starGeo);
-  materials.push(starMat);
+  // Helper for angularly separated, non-clumping star distributions across depth bands
+  const buildSpacedStarLayer = (opts: {
+    count: number;
+    minR: number;
+    maxR: number;
+    minSize: number;
+    maxSize: number;
+    minBright: number;
+    maxBright: number;
+    minDotCos: number;
+    falloff: number;
+  }) => {
+    const dirs: THREE.Vector3[] = [];
+    const positions = new Float32Array(opts.count * 3);
+    const sizes = new Float32Array(opts.count);
+    const phases = new Float32Array(opts.count);
+    const brightness = new Float32Array(opts.count);
+    const candidate = new THREE.Vector3();
 
-  // 1b. 140 hero glint stars (r = 115..260)
-  const glintCount = 140;
-  const glintPos = new Float32Array(glintCount * 3);
-  const glintSizes = new Float32Array(glintCount);
-  const glintPhases = new Float32Array(glintCount);
-  for (let i = 0; i < glintCount; i++) {
-    const u = Math.random();
-    const v = Math.random();
-    const theta = 2 * Math.PI * u;
-    const phi = Math.acos(2 * v - 1);
-    const r = 115 + Math.random() * 145;
-    glintPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-    glintPos[i * 3 + 1] = r * Math.cos(phi);
-    glintPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    glintSizes[i] = 4.4 + Math.random() * 3.2;
-    glintPhases[i] = Math.random() * Math.PI * 2;
-  }
-  const glintGeo = new THREE.BufferGeometry();
-  glintGeo.setAttribute('position', new THREE.BufferAttribute(glintPos, 3));
-  glintGeo.setAttribute('aSize', new THREE.BufferAttribute(glintSizes, 1));
-  glintGeo.setAttribute('aPhase', new THREE.BufferAttribute(glintPhases, 1));
-  const glintMat = createStarfieldShader(true);
-  const glints = new THREE.Points(glintGeo, glintMat);
-  glints.frustumCulled = false;
-  root.add(glints);
-  geometries.push(glintGeo);
-  materials.push(glintMat);
+    for (let i = 0; i < opts.count; i++) {
+      let accepted = false;
+      for (let attempt = 0; attempt < 28; attempt++) {
+        const u = Math.random();
+        const v = Math.random();
+        const theta = 2 * Math.PI * u;
+        const phi = Math.acos(2 * v - 1);
+        candidate.set(
+          Math.sin(phi) * Math.cos(theta),
+          Math.cos(phi),
+          Math.sin(phi) * Math.sin(theta)
+        );
+        if (opts.minDotCos >= 1) {
+          accepted = true;
+          break;
+        }
+        let tooClose = false;
+        for (let k = 0; k < dirs.length; k++) {
+          if (candidate.dot(dirs[k]) > opts.minDotCos) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted && dirs.length > 0) {
+        // Fallback still uses last random candidate so count stays deterministic
+      }
+      dirs.push(candidate.clone());
+      const r = opts.minR + Math.random() * (opts.maxR - opts.minR);
+      positions[i * 3] = candidate.x * r;
+      positions[i * 3 + 1] = candidate.y * r;
+      positions[i * 3 + 2] = candidate.z * r;
+      sizes[i] = opts.minSize + Math.random() * (opts.maxSize - opts.minSize);
+      phases[i] = Math.random() * Math.PI * 2;
+      brightness[i] = opts.minBright + Math.random() * (opts.maxBright - opts.minBright);
+    }
 
-  // 2. Faint cosmic dust arc (600 particles along 0.52 rad tilted plane)
-  const dustCount = 600;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aBrightness', new THREE.BufferAttribute(brightness, 1));
+    const mat = createStarfieldShader(opts.falloff);
+    const pts = new THREE.Points(geo, mat);
+    pts.frustumCulled = false;
+    root.add(pts);
+    geometries.push(geo);
+    materials.push(mat);
+    return mat;
+  };
+
+  // 1a. Very distant deep-space pinpoint stars (far back, faint, uncluttered)
+  const deepStarMat = buildSpacedStarLayer({
+    count: 420,
+    minR: 220,
+    maxR: 330,
+    minSize: 3.0,
+    maxSize: 4.8,
+    minBright: 0.16,
+    maxBright: 0.36,
+    minDotCos: 0.9992,
+    falloff: 26.0,
+  });
+
+  // 1b. Mid-distance well-separated stars (spaced apart, soft round falloff)
+  const midStarMat = buildSpacedStarLayer({
+    count: 155,
+    minR: 150,
+    maxR: 215,
+    minSize: 5.2,
+    maxSize: 8.2,
+    minBright: 0.36,
+    maxBright: 0.62,
+    minDotCos: 0.994,
+    falloff: 21.0,
+  });
+
+  // 1c. Sparse soft-blurred foreground round bokeh dots (wide angular separation, gentle dot blur)
+  const bokehStarMat = buildSpacedStarLayer({
+    count: 42,
+    minR: 108,
+    maxR: 145,
+    minSize: 9.5,
+    maxSize: 15.5,
+    minBright: 0.42,
+    maxBright: 0.72,
+    minDotCos: 0.975,
+    falloff: 16.5,
+  });
+
+  // 2. Subtle cosmic dust arc (240 faint radial particles along tilted plane)
+  const dustCount = 240;
   const dustPos = new Float32Array(dustCount * 3);
   const tilt = 0.52;
   const cosT = Math.cos(tilt);
   const sinT = Math.sin(tilt);
   for (let i = 0; i < dustCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const r = 165 + Math.random() * 60;
+    const r = 175 + Math.random() * 65;
     const x0 = Math.cos(a) * r;
-    const y0 = (Math.random() - 0.5) * 26;
+    const y0 = (Math.random() - 0.5) * 24;
     const z0 = Math.sin(a) * r;
     dustPos[i * 3] = x0;
     dustPos[i * 3 + 1] = y0 * cosT - z0 * sinT;
@@ -363,10 +413,10 @@ export function createSpaceEnvironment(): SpaceEnvironment {
   const dustTex = createSoftRadialDustTexture();
   const dustMat = new THREE.PointsMaterial({
     color: 0x3b5075,
-    size: 4.8,
+    size: 4.5,
     map: dustTex,
     transparent: true,
-    opacity: 0.06,
+    opacity: 0.045,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -513,8 +563,9 @@ export function createSpaceEnvironment(): SpaceEnvironment {
   return {
     root,
     update: (elapsed: number, delta: number) => {
-      starMat.uniforms.uTime.value = elapsed;
-      glintMat.uniforms.uTime.value = elapsed;
+      deepStarMat.uniforms.uTime.value = elapsed;
+      midStarMat.uniforms.uTime.value = elapsed;
+      bokehStarMat.uniforms.uTime.value = elapsed;
       root.rotation.y = elapsed * 0.004;
 
       for (let i = 0; i < asteroids.length; i++) {
@@ -537,8 +588,9 @@ export function createSpaceEnvironment(): SpaceEnvironment {
       }
     },
     setPixelRatio: (pr: number) => {
-      starMat.uniforms.uPixelRatio.value = pr;
-      glintMat.uniforms.uPixelRatio.value = pr;
+      deepStarMat.uniforms.uPixelRatio.value = pr;
+      midStarMat.uniforms.uPixelRatio.value = pr;
+      bokehStarMat.uniforms.uPixelRatio.value = pr;
     },
     dispose: () => {
       geometries.forEach((g) => g.dispose());

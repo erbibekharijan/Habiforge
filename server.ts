@@ -612,7 +612,7 @@ function normalizeAssistantActions(raw: unknown): AssistantAction[] {
 }
 
 function buildAssistantSystemPrompt(context: Record<string, unknown>): string {
-  return `You are Orbit, the precision CAD & engineering assistant inside HabitForge.
+  return `You are Orbit, the precision CAD & engineering assistant inside HabiForge.
 
 BREVITY RULES (STRICT):
 - Output ONLY what the user asked for. No fluff, no filler, no repeating full habitat stats unless requested.

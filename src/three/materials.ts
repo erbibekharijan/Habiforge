@@ -297,13 +297,13 @@ function createHeatTintedMetalMaps(
   const rng = createRng(variant === 'aluminum' ? 101 : 202);
 
   const isAl = variant === 'aluminum';
-  ctxColor.fillStyle = isAl ? '#aeb8c4' : '#363e4c';
+  ctxColor.fillStyle = isAl ? '#a6caec' : '#7298c2';
   ctxColor.fillRect(0, 0, size, size);
 
-  ctxRough.fillStyle = isAl ? '#7c7c7c' : '#868686';
+  ctxRough.fillStyle = isAl ? '#c4c4c4' : '#cccccc';
   ctxRough.fillRect(0, 0, size, size);
 
-  // Subtle per-panel coating & heat-tint temper bands (4x4 machined plates)
+  // Subtle per-panel anodized light-blue metallic coating (4x4 machined plates)
   const panels = 4;
   const step = size / panels;
 
@@ -311,42 +311,40 @@ function createHeatTintedMetalMaps(
     for (let px = 0; px < panels; px++) {
       const x0 = px * step;
       const y0 = py * step;
-      const panelBias = (rng() - 0.5) * (isAl ? 12 : 8);
+      const panelBias = (rng() - 0.5) * (isAl ? 14 : 10);
 
-      // Slight panel-to-panel anodized tone shift
-      const rBase = (isAl ? 174 : 54) + panelBias;
-      const gBase = (isAl ? 184 : 62) + panelBias;
-      const bBase = (isAl ? 196 : 76) + panelBias;
+      // Slight panel-to-panel anodized blue metallic tone shift
+      const rBase = (isAl ? 166 : 114) + panelBias * 0.85;
+      const gBase = (isAl ? 202 : 152) + panelBias * 0.95;
+      const bBase = (isAl ? 236 : 194) + panelBias * 1.05;
       ctxColor.fillStyle = `rgb(${Math.round(rBase)}, ${Math.round(gBase)}, ${Math.round(bBase)})`;
       ctxColor.fillRect(x0, y0, step, step);
 
-      // Per-panel roughness variation (breaks up specular across panels)
-      const rRough = Math.round((isAl ? 116 : 126) + (rng() - 0.5) * 38);
+      // Per-panel matte-satin roughness variation (zero sharp glare)
+      const rRough = Math.round((isAl ? 196 : 204) + (rng() - 0.5) * 24);
       ctxRough.fillStyle = `rgb(${rRough}, ${rRough}, ${rRough})`;
       ctxRough.fillRect(x0, y0, step, step);
 
-      // Authentic heat-tint temper zone (warm straw/bronze to cool titanium oxide blue)
+      // Subtle cool anodized blue/silver metallic patina gradient across each panel
       const hx = x0 + step * (0.25 + rng() * 0.5);
       const hy = y0 + step * (0.25 + rng() * 0.5);
       const hr = step * (0.55 + rng() * 0.45);
       const heatGrad = ctxColor.createRadialGradient(hx, hy, hr * 0.08, hx, hy, hr);
       if (isAl) {
-        heatGrad.addColorStop(0, 'rgba(182, 146, 98, 0.20)');
-        heatGrad.addColorStop(0.42, 'rgba(126, 118, 162, 0.16)');
-        heatGrad.addColorStop(0.76, 'rgba(92, 130, 174, 0.16)');
-        heatGrad.addColorStop(1, 'rgba(188, 197, 208, 0)');
+        heatGrad.addColorStop(0, 'rgba(214, 234, 252, 0.22)');
+        heatGrad.addColorStop(0.5, 'rgba(154, 194, 232, 0.14)');
+        heatGrad.addColorStop(1, 'rgba(166, 202, 236, 0)');
       } else {
-        heatGrad.addColorStop(0, 'rgba(164, 114, 62, 0.24)');
-        heatGrad.addColorStop(0.45, 'rgba(96, 86, 142, 0.20)');
-        heatGrad.addColorStop(0.8, 'rgba(64, 108, 162, 0.18)');
-        heatGrad.addColorStop(1, 'rgba(58, 66, 80, 0)');
+        heatGrad.addColorStop(0, 'rgba(150, 188, 226, 0.2)');
+        heatGrad.addColorStop(0.5, 'rgba(108, 146, 188, 0.14)');
+        heatGrad.addColorStop(1, 'rgba(114, 152, 194, 0)');
       }
       ctxColor.fillStyle = heatGrad;
       ctxColor.fillRect(x0, y0, step, step);
     }
   }
 
-  // Fine directional machining brush streaks + roughness breakup
+  // Fine directional machining brush streaks + matte roughness breakup
   for (let i = 0; i < 1600; i++) {
     const y = rng() * size;
     const x = rng() * size;
@@ -354,13 +352,13 @@ function createHeatTintedMetalMaps(
     const bright = rng() > 0.5;
     ctxColor.fillStyle = bright
       ? isAl
-        ? 'rgba(255,255,255,0.032)'
-        : 'rgba(210,225,245,0.035)'
-      : 'rgba(12,16,24,0.035)';
+        ? 'rgba(232, 245, 255, 0.05)'
+        : 'rgba(195, 224, 250, 0.045)'
+      : 'rgba(42, 68, 102, 0.045)';
     ctxColor.fillRect(x, y, w, 1);
     ctxColor.fillRect(x - size, y, w, 1);
 
-    ctxRough.fillStyle = bright ? 'rgba(205,205,205,0.09)' : 'rgba(95,95,95,0.09)';
+    ctxRough.fillStyle = bright ? 'rgba(230,230,230,0.09)' : 'rgba(175,175,175,0.09)';
     ctxRough.fillRect(x, y, w, 1);
     ctxRough.fillRect(x - size, y, w, 1);
   }
@@ -402,10 +400,10 @@ function createHeatTintedMetalMaps(
     }
   }
 
-  // Softened anodized seam lines & corner rivet shading on color + matte seams in roughness
-  ctxColor.strokeStyle = isAl ? 'rgba(44, 52, 64, 0.26)' : 'rgba(18, 22, 28, 0.46)';
+  // Crisp slate-blue anodized seam lines & corner rivet shading on color + matte seams in roughness
+  ctxColor.strokeStyle = isAl ? 'rgba(58, 90, 128, 0.36)' : 'rgba(42, 68, 102, 0.44)';
   ctxColor.lineWidth = 1.5;
-  ctxRough.strokeStyle = '#c8c8c8';
+  ctxRough.strokeStyle = '#e0e0e0';
   ctxRough.lineWidth = 2.5;
 
   for (let i = 0; i <= panels; i++) {
@@ -436,7 +434,7 @@ function createHeatTintedMetalMaps(
         [x0 + 10, y0 + step - 10],
         [x0 + step - 10, y0 + step - 10],
       ]) {
-        ctxColor.fillStyle = isAl ? 'rgba(65, 76, 92, 0.42)' : 'rgba(20, 24, 32, 0.58)';
+        ctxColor.fillStyle = isAl ? 'rgba(68, 102, 142, 0.48)' : 'rgba(48, 76, 114, 0.56)';
         ctxColor.beginPath();
         ctxColor.arc(cx, cy, 2.0, 0, Math.PI * 2);
         ctxColor.fill();
@@ -461,9 +459,9 @@ function createCarbonCompositeMaps(anisotropy: number): {
   const [cRough, ctxRough] = makeCanvas(size);
   const heights = new Float32Array(size * size);
 
-  ctxColor.fillStyle = '#151921';
+  ctxColor.fillStyle = '#476589';
   ctxColor.fillRect(0, 0, size, size);
-  ctxRough.fillStyle = '#b4b4b4';
+  ctxRough.fillStyle = '#d6d6d6';
   ctxRough.fillRect(0, 0, size, size);
 
   const cell = 8;
@@ -476,14 +474,14 @@ function createCarbonCompositeMaps(anisotropy: number): {
       const y = row * cell;
 
       if (isWarp) {
-        ctxColor.fillStyle = '#242b38';
+        ctxColor.fillStyle = '#678cb8';
         ctxColor.fillRect(x, y, cell, cell - 1);
-        ctxRough.fillStyle = '#a2a2a2';
+        ctxRough.fillStyle = '#cacaca';
         ctxRough.fillRect(x, y, cell, cell - 1);
       } else {
-        ctxColor.fillStyle = '#191f2a';
+        ctxColor.fillStyle = '#54769e';
         ctxColor.fillRect(x, y, cell - 1, cell);
-        ctxRough.fillStyle = '#c4c4c4';
+        ctxRough.fillStyle = '#dfdfdf';
         ctxRough.fillRect(x, y, cell - 1, cell);
       }
     }
@@ -527,8 +525,8 @@ function createChalkyPorousCeramicMaps(
   const rng = createRng(variant === 'white' ? 303 : 404);
 
   const isWhite = variant === 'white';
-  const baseRgb = isWhite ? [240, 241, 243] : [30, 35, 44];
-  const seamHex = isWhite ? '#b9c0c9' : '#11151c';
+  const baseRgb = isWhite ? [194, 218, 240] : [96, 128, 164];
+  const seamHex = isWhite ? '#83a4c8' : '#4b6b8f';
 
   ctxColor.fillStyle = seamHex;
   ctxColor.fillRect(0, 0, size, size);
@@ -689,11 +687,11 @@ function createCrinkledFoilMaps(
         dC[idx + 2] = b;
         dC[idx + 3] = 255;
       } else {
-        // Controlled-brightness aluminized silver Mylar foil (no blinding whiteout)
-        const lum = Math.max(104, Math.min(180, Math.round(148 + toneDelta * 52)));
-        dC[idx] = Math.round(lum * 0.96);
-        dC[idx + 1] = Math.round(lum * 0.99);
-        dC[idx + 2] = Math.min(255, Math.round(lum * 1.04));
+        // Cool light-blue aluminized Mylar foil (matte-satin, distinct from black space)
+        const lum = Math.max(150, Math.min(208, Math.round(178 + toneDelta * 46)));
+        dC[idx] = Math.round(lum * 0.86);
+        dC[idx + 1] = Math.round(lum * 0.96);
+        dC[idx + 2] = Math.min(255, Math.round(lum * 1.08));
         dC[idx + 3] = 255;
       }
 
@@ -858,68 +856,67 @@ export function createStationMaterials(
   const solarMaps = createSolarCellMaps(aniso);
   textures.push(solarMaps.map, solarMaps.roughnessMap, solarMaps.normalMap);
 
-  // Heat-tinted, anodized aerospace aluminum-titanium plating
+  // Light bluish anodized aerospace aluminum-titanium plating (non-reflective matte-satin)
   const brushedTitanium = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: aluminumMaps.map,
     roughnessMap: aluminumMaps.roughnessMap,
     normalMap: aluminumMaps.normalMap,
     normalScale: new THREE.Vector2(1.0, 1.0),
-    metalness: 0.92,
-    roughness: 0.56,
-    anisotropy: 0.72,
-    iridescence: 0.2,
-    iridescenceIOR: 1.42,
-    iridescenceThicknessRange: [140, 320],
+    metalness: 0.16,
+    roughness: 0.78,
+    anisotropy: 0,
+    iridescence: 0,
+    specularIntensity: 0.04,
     clearcoat: 0,
-    envMapIntensity: 0.78,
+    envMapIntensity: 0,
   });
 
-  // Heat-treated dark coated titanium / Inconel structural frames
+  // Steel-blue anodized structural frames & rings (distinct from dark space, zero glare)
   const darkTitanium = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: gunmetalMaps.map,
     roughnessMap: gunmetalMaps.roughnessMap,
     normalMap: gunmetalMaps.normalMap,
     normalScale: new THREE.Vector2(1.0, 1.0),
-    metalness: 0.88,
-    roughness: 0.58,
-    anisotropy: 0.58,
-    iridescence: 0.24,
-    iridescenceIOR: 1.45,
-    iridescenceThicknessRange: [160, 340],
+    metalness: 0.18,
+    roughness: 0.8,
+    anisotropy: 0,
+    iridescence: 0,
+    specularIntensity: 0.04,
     clearcoat: 0,
-    envMapIntensity: 0.76,
+    envMapIntensity: 0,
   });
 
-  // Dry matte CFRP carbon composite weave
+  // Matte steel-blue CFRP composite weave
   const carbonComposite = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: carbonMaps.map,
     roughnessMap: carbonMaps.roughnessMap,
     normalMap: carbonMaps.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
-    metalness: 0.14,
+    metalness: 0.06,
     roughness: 0.92,
+    specularIntensity: 0.02,
     clearcoat: 0,
-    envMapIntensity: 0.48,
+    envMapIntensity: 0,
   });
 
-  // Chalky, porous, rough white ceramic thermal shield
+  // Chalky, porous frost-blue ceramic thermal shield (non-reflective)
   const ceramicShield = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
+    color: 0xe6f2ff,
     map: whiteCeramicMaps.map,
     roughnessMap: whiteCeramicMaps.roughnessMap,
     normalMap: whiteCeramicMaps.normalMap,
     normalScale: new THREE.Vector2(1.15, 1.15),
     metalness: 0.0,
-    roughness: 0.98,
-    specularIntensity: 0.08,
+    roughness: 0.96,
+    specularIntensity: 0.02,
     clearcoat: 0,
-    envMapIntensity: 0.36,
+    envMapIntensity: 0,
   });
 
-  // Porous dark matte PICA-X thermal protection tiles
+  // Porous steel-blue thermal protection tiles
   const darkCeramicTiles = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: darkCeramicMaps.map,
@@ -927,51 +924,53 @@ export function createStationMaterials(
     normalMap: darkCeramicMaps.normalMap,
     normalScale: new THREE.Vector2(1.1, 1.1),
     metalness: 0.04,
-    roughness: 0.96,
-    specularIntensity: 0.1,
+    roughness: 0.94,
+    specularIntensity: 0.02,
     clearcoat: 0,
-    envMapIntensity: 0.4,
+    envMapIntensity: 0,
   });
 
-  // Crisp 3D crinkled metallic gold Kapton MLI foil wrapping (exact metallic + low roughness)
+  // Crinkled metallic gold Kapton MLI foil wrapping (matte-satin, zero reflection glare)
   const goldKapton = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: goldFoilMaps.map,
     roughnessMap: goldFoilMaps.roughnessMap,
     bumpMap: goldFoilMaps.bumpMap,
     bumpScale: 0.028,
-    metalness: 1.0,
-    roughness: 0.18,
+    metalness: 0.24,
+    roughness: 0.68,
+    specularIntensity: 0.05,
     clearcoat: 0,
-    envMapIntensity: 1.02,
+    envMapIntensity: 0,
   });
 
-  // Crisp 3D crinkled metallic silver aluminized Mylar MLI foil wrapping (exact metallic + low roughness)
+  // Crinkled light-blue aluminized Mylar MLI foil wrapping (non-reflective)
   const silverFoil = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: silverFoilMaps.map,
     roughnessMap: silverFoilMaps.roughnessMap,
     bumpMap: silverFoilMaps.bumpMap,
     bumpScale: 0.028,
-    metalness: 1.0,
-    roughness: 0.16,
+    metalness: 0.18,
+    roughness: 0.74,
+    specularIntensity: 0.04,
     clearcoat: 0,
-    envMapIntensity: 0.94,
+    envMapIntensity: 0,
   });
 
   const tintedGlass = new THREE.MeshPhysicalMaterial({
-    color: 0x0a1624,
-    metalness: 0.08,
-    roughness: 0.08,
+    color: 0x0e2238,
+    metalness: 0.04,
+    roughness: 0.28,
     transmission: isSoftwareGl ? 0 : 0.72,
     transparent: true,
     opacity: isSoftwareGl ? 0.58 : 0.94,
     ior: 1.54,
     thickness: 0.65,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.1,
+    clearcoat: 0,
+    specularIntensity: 0.06,
     depthWrite: false,
-    envMapIntensity: 0.95,
+    envMapIntensity: 0.02,
   });
 
   const solarCell = new THREE.MeshPhysicalMaterial({
@@ -980,35 +979,33 @@ export function createStationMaterials(
     roughnessMap: solarMaps.roughnessMap,
     normalMap: solarMaps.normalMap,
     normalScale: new THREE.Vector2(0.55, 0.55),
-    metalness: 0.12,
-    roughness: 0.6,
-    specularIntensity: 0.26,
-    specularColor: new THREE.Color(0x5b7db1),
-    clearcoat: 0.05,
-    clearcoatRoughness: 0.55,
-    envMapIntensity: 0.42,
+    metalness: 0.08,
+    roughness: 0.84,
+    specularIntensity: 0.03,
+    clearcoat: 0,
+    envMapIntensity: 0,
   });
 
-  // Chalky matte porous thermal radiator panels
+  // Chalky matte frost-blue thermal radiator panels
   const radiatorWhite = new THREE.MeshPhysicalMaterial({
-    color: 0xf8f9fa,
+    color: 0xe4f0fc,
     map: whiteCeramicMaps.map,
     roughnessMap: whiteCeramicMaps.roughnessMap,
     normalMap: whiteCeramicMaps.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     metalness: 0.02,
     roughness: 0.95,
-    specularIntensity: 0.1,
+    specularIntensity: 0.02,
     clearcoat: 0,
-    envMapIntensity: 0.36,
+    envMapIntensity: 0,
   });
 
   const coolantConduit = new THREE.MeshStandardMaterial({
-    color: 0xa6b4c4,
+    color: 0xb0d0f0,
     roughnessMap: aluminumMaps.roughnessMap,
-    metalness: 0.9,
-    roughness: 0.52,
-    envMapIntensity: 0.78,
+    metalness: 0.18,
+    roughness: 0.76,
+    envMapIntensity: 0,
   });
 
   const amberIndicator = new THREE.MeshStandardMaterial({
@@ -1028,10 +1025,10 @@ export function createStationMaterials(
   });
 
   const fastenerSteel = new THREE.MeshStandardMaterial({
-    color: 0xb2bcc8,
-    metalness: 0.94,
-    roughness: 0.24,
-    envMapIntensity: 0.76,
+    color: 0xb8d4f0,
+    metalness: 0.18,
+    roughness: 0.74,
+    envMapIntensity: 0,
   });
 
   materials.push(

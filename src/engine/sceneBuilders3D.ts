@@ -13,6 +13,19 @@ export interface SceneTexturePack {
   hullRoughnessTex: THREE.DataTexture;
   linerTex: THREE.CanvasTexture;
   linerNormalTex: THREE.DataTexture;
+  brushedMetalTex: THREE.CanvasTexture;
+  brushedMetalNormalTex: THREE.DataTexture;
+  darkAlloyTex: THREE.CanvasTexture;
+  brassTex: THREE.CanvasTexture;
+  marbleTex: THREE.CanvasTexture;
+  cushionTex: THREE.CanvasTexture;
+  cushionNormalTex: THREE.DataTexture;
+  linenTex: THREE.CanvasTexture;
+  treadBeltTex: THREE.CanvasTexture;
+  cargoBagTex: THREE.CanvasTexture;
+  shieldQuiltTex: THREE.CanvasTexture;
+  batteryBladeTex: THREE.CanvasTexture;
+  airlockDoorTex: THREE.CanvasTexture;
   floorTex: THREE.CanvasTexture;
   goldFoilTex: THREE.CanvasTexture;
   goldFoilBumpTex: THREE.DataTexture;
@@ -21,6 +34,8 @@ export interface SceneTexturePack {
   medTex: THREE.CanvasTexture;
   workScreenTex: THREE.CanvasTexture;
   ecgScreenTex: THREE.CanvasTexture;
+  exerciseScreenTex: THREE.CanvasTexture;
+  eclssScreenTex: THREE.CanvasTexture;
   bathTileTex: THREE.CanvasTexture;
   earthTex: THREE.CanvasTexture;
   earthCloudsTex: THREE.CanvasTexture;
@@ -71,40 +86,60 @@ export function createHullPlatingTexture(): THREE.CanvasTexture {
 }
 
 export function createAcousticLinerTexture(): THREE.CanvasTexture {
-  const canvas = getCachedCanvas('liner_quilted_v3', () => {
+  const canvas = getCachedCanvas('liner_metallic_wall_v1', () => {
+    const size = 512;
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 512;
+    c.width = size;
+    c.height = size;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#dde3ec';
-    ctx.fillRect(0, 0, 512, 512);
 
-    const cellW = 128;
-    const cellH = 64;
-    for (let y = 0; y < 512; y += cellH) {
-      for (let x = 0; x < 512; x += cellW) {
-        const g = ctx.createRadialGradient(
-          x + cellW * 0.5,
-          y + cellH * 0.42,
-          6,
-          x + cellW * 0.5,
-          y + cellH * 0.5,
-          cellW * 0.62
-        );
-        g.addColorStop(0, '#f4f7fb');
-        g.addColorStop(0.65, '#e2e8f0');
-        g.addColorStop(1, '#c3ccd8');
+    // Medium-slate brushed metallic interior bulkhead plates (non-reflective, brightly readable)
+    ctx.fillStyle = '#55677e';
+    ctx.fillRect(0, 0, size, size);
+
+    const panelW = 128;
+    const panelH = 128;
+    for (let y = 0; y < size; y += panelH) {
+      for (let x = 0; x < size; x += panelW) {
+        const tone = (((x * 7 + y * 13) % 11) - 5) * 1.6;
+        const g = ctx.createLinearGradient(x, y, x + panelW, y + panelH);
+        g.addColorStop(0, `rgb(${Math.round(92 + tone)}, ${Math.round(110 + tone)}, ${Math.round(132 + tone)})`);
+        g.addColorStop(0.5, `rgb(${Math.round(80 + tone)}, ${Math.round(97 + tone)}, ${Math.round(118 + tone)})`);
+        g.addColorStop(1, `rgb(${Math.round(70 + tone)}, ${Math.round(86 + tone)}, ${Math.round(106 + tone)})`);
         ctx.fillStyle = g;
-        ctx.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
+        ctx.fillRect(x + 2, y + 2, panelW - 4, panelH - 4);
 
-        ctx.strokeStyle = 'rgba(71, 85, 105, 0.36)';
+        // Recessed stiffener rib channel inside each bulkhead bay
+        ctx.fillStyle = 'rgba(28, 39, 54, 0.28)';
+        ctx.fillRect(x + 14, y + 18, 12, panelH - 36);
+        ctx.fillRect(x + panelW - 26, y + 18, 12, panelH - 36);
+
+        // Subtle machined edge chamfer & deep panel seam
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 3, y + 3, panelW - 6, panelH - 6);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
         ctx.lineWidth = 2;
-        ctx.strokeRect(x + 1, y + 1, cellW - 2, cellH - 2);
+        ctx.strokeRect(x + 1, y + 1, panelW - 2, panelH - 2);
 
-        // Stitched seam ticks
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.45)';
-        ctx.fillRect(x + cellW * 0.5 - 1, y + 6, 2, cellH - 12);
+        // Countersunk perimeter rivets
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+        for (const rx of [x + 10, x + panelW * 0.5, x + panelW - 10]) {
+          for (const ry of [y + 10, y + panelH - 10]) {
+            ctx.beginPath();
+            ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
+    }
+
+    // Fine directional horizontal brushed metal micro-streaks
+    for (let i = 0; i < 1600; i++) {
+      const bx = (i * 173) % size;
+      const by = (i * 61) % size;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(203, 213, 225, 0.045)' : 'rgba(15, 23, 42, 0.06)';
+      ctx.fillRect(bx, by, 26 + (i % 44), 1);
     }
     return c;
   });
@@ -251,60 +286,186 @@ export function createMedicalCrossTexture(): THREE.CanvasTexture {
   return wrapCanvasTexture(canvas, { srgb: true });
 }
 
-export function createTelemetryScreenTexture(kind: 'work' | 'ecg'): THREE.CanvasTexture {
-  const canvas = getCachedCanvas(`screen_hd_${kind}`, () => {
+export function createTelemetryScreenTexture(
+  kind: 'work' | 'ecg' | 'exercise' | 'eclss'
+): THREE.CanvasTexture {
+  const canvas = getCachedCanvas(`screen_hd_v2_${kind}`, () => {
     const c = document.createElement('canvas');
     c.width = 512;
     c.height = 320;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#051020';
+    const bg = ctx.createLinearGradient(0, 0, 0, 320);
+    bg.addColorStop(0, '#040d1a');
+    bg.addColorStop(1, '#07172b');
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 320);
+
+    // Subtle glass scanlines
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.04)';
+    for (let sy = 4; sy < 320; sy += 4) {
+      ctx.fillRect(0, sy, 512, 1);
+    }
     ctx.strokeStyle = '#1e3a5f';
     ctx.lineWidth = 4;
     ctx.strokeRect(6, 6, 500, 308);
 
+    // Top status header bar
+    ctx.fillStyle = '#0c223d';
+    ctx.fillRect(14, 14, 484, 28);
+
     if (kind === 'ecg') {
-      ctx.strokeStyle = 'rgba(34, 197, 94, 0.16)';
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.14)';
       ctx.lineWidth = 1;
-      for (let gx = 32; gx < 512; gx += 32) {
+      for (let gx = 24; gx < 500; gx += 24) {
         ctx.beginPath();
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, 320);
+        ctx.moveTo(gx, 48);
+        ctx.lineTo(gx, 304);
         ctx.stroke();
       }
+      for (let gy = 48; gy < 304; gy += 24) {
+        ctx.beginPath();
+        ctx.moveTo(16, gy);
+        ctx.lineTo(496, gy);
+        ctx.stroke();
+      }
+      // Lead I ECG green waveform
       ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.moveTo(20, 168);
-      for (let x = 20; x < 490; x += 56) {
-        ctx.lineTo(x + 16, 168);
-        ctx.lineTo(x + 24, 134);
-        ctx.lineTo(x + 32, 212);
-        ctx.lineTo(x + 40, 82);
-        ctx.lineTo(x + 48, 184);
-        ctx.lineTo(x + 56, 168);
+      ctx.moveTo(20, 128);
+      for (let x = 20; x < 340; x += 56) {
+        ctx.lineTo(x + 14, 128);
+        ctx.lineTo(x + 22, 102);
+        ctx.lineTo(x + 28, 162);
+        ctx.lineTo(x + 36, 68);
+        ctx.lineTo(x + 44, 140);
+        ctx.lineTo(x + 56, 128);
       }
       ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(28, 28, 140, 18);
+      // Pleth SpO2 cyan trace
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(20, 232);
+      for (let x = 20; x < 340; x += 48) {
+        ctx.quadraticCurveTo(x + 16, 184, x + 28, 224);
+        ctx.quadraticCurveTo(x + 36, 206, x + 48, 232);
+      }
+      ctx.stroke();
+      // Right-hand vital tiles
       ctx.fillStyle = '#22c55e';
-      ctx.fillRect(360, 28, 110, 18);
-    } else {
-      // Crisp telemetry UI grid + orbital track + system meters
+      ctx.fillRect(366, 62, 118, 44);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(366, 122, 118, 44);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(366, 182, 118, 44);
+      ctx.fillStyle = '#0f2942';
+      ctx.fillRect(366, 240, 118, 48);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(24, 21, 142, 14);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(390, 21, 94, 14);
+    } else if (kind === 'exercise') {
+      // Telemetry fitness zone histogram + pace curve
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(24, 21, 156, 14);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(388, 21, 96, 14);
+
+      const zoneColors = ['#38bdf8', '#22c55e', '#f59e0b', '#ef4444'];
+      for (let b = 0; b < 8; b++) {
+        const bh = 58 + ((b * 37) % 116);
+        ctx.fillStyle = zoneColors[b % zoneColors.length];
+        ctx.fillRect(30 + b * 36, 276 - bh, 24, bh);
+      }
+      // Target cadence curve
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.ellipse(172, 156, 116, 64, -0.25, 0, Math.PI * 2);
+      ctx.moveTo(28, 120);
+      ctx.bezierCurveTo(110, 68, 210, 144, 310, 82);
+      ctx.stroke();
+
+      // Right-hand HR / Wattage readout blocks
+      ctx.fillStyle = '#0d2642';
+      ctx.fillRect(344, 58, 140, 230);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(358, 74, 112, 40);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(358, 130, 112, 40);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(358, 186, 86, 22);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(358, 224, 102, 22);
+    } else if (kind === 'eclss') {
+      // Environmental life-support O2 / CO2 / Pressure gauges
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(24, 21, 168, 14);
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(382, 21, 102, 14);
+
+      for (const [gx, col] of [
+        [108, '#38bdf8'],
+        [256, '#10b981'],
+        [404, '#f59e0b'],
+      ] as const) {
+        ctx.strokeStyle = '#1e3a5f';
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(gx, 136, 52, Math.PI * 0.78, Math.PI * 2.22);
+        ctx.stroke();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(gx, 136, 52, Math.PI * 0.78, Math.PI * 1.85);
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.fillRect(gx - 28, 130, 56, 14);
+      }
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = '#0d2642';
+        ctx.fillRect(28 + i * 118, 222, 104, 62);
+        ctx.fillStyle = i === 2 ? '#f59e0b' : '#10b981';
+        ctx.fillRect(38 + i * 118, 258, 84, 14);
+      }
+    } else {
+      // Crisp mission telemetry UI grid + orbital track + system meters
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 1;
+      for (let gx = 32; gx < 310; gx += 32) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 48);
+        ctx.lineTo(gx, 296);
+        ctx.stroke();
+      }
+      for (let gy = 56; gy < 296; gy += 32) {
+        ctx.beginPath();
+        ctx.moveTo(20, gy);
+        ctx.lineTo(310, gy);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(166, 168, 118, 66, -0.24, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = '#0ea5e9';
       ctx.beginPath();
-      ctx.arc(172, 156, 26, 0, Math.PI * 2);
+      ctx.arc(166, 168, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(266, 130, 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(28, 28, 190, 16);
-      for (let i = 0; i < 6; i++) {
+      ctx.fillRect(24, 21, 188, 14);
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(408, 21, 76, 14);
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = '#0d2642';
+        ctx.fillRect(328, 56 + i * 48, 160, 34);
         ctx.fillStyle = i % 2 === 0 ? '#38bdf8' : '#10b981';
-        ctx.fillRect(336, 44 + i * 42, 54 + ((i * 29) % 92), 20);
+        ctx.fillRect(336, 64 + i * 48, 56 + ((i * 29) % 86), 18);
       }
     }
     return c;
@@ -742,33 +903,33 @@ function getHullPixelAssets(): HullPixelAssets {
       else if (rivetState === -1) h = 0.32;
       heightField[idx] = h;
 
-      // Sleek dark gunmetal-titanium steel palette (matches reference anodized sheen)
-      const plateTone = (panelHash - 0.5) * 18 + (patina - 0.5) * 12;
+      // Light ice-blue anodized aerospace hull plating (distinct against dark space, matte-satin finish)
+      const plateTone = (panelHash - 0.5) * 16 + (patina - 0.5) * 10;
       const brushDelta = (brushFine - 0.5) * 10 + (brushStreak - 0.5) * 8;
-      let r = 56 + plateTone + brushDelta;
-      let g = 68 + plateTone + brushDelta;
-      let b = 86 + plateTone * 1.15 + brushDelta;
+      let r = 158 + plateTone * 0.85 + brushDelta;
+      let g = 192 + plateTone * 0.95 + brushDelta;
+      let b = 228 + plateTone * 1.05 + brushDelta;
 
       if (isGroove) {
-        r *= 0.38;
-        g *= 0.4;
-        b *= 0.44;
+        r *= 0.56;
+        g *= 0.6;
+        b *= 0.66;
       } else if (isBrightBevel) {
-        r += 28;
-        g += 32;
-        b += 36;
+        r += 22;
+        g += 24;
+        b += 26;
       } else if (isDarkBevel) {
-        r *= 0.72;
-        g *= 0.74;
-        b *= 0.76;
+        r *= 0.82;
+        g *= 0.84;
+        b *= 0.88;
       } else if (rivetState === 1) {
-        r += 34;
-        g += 38;
-        b += 42;
+        r += 24;
+        g += 24;
+        b += 24;
       } else if (rivetState === -1) {
-        r *= 0.55;
-        g *= 0.58;
-        b *= 0.62;
+        r *= 0.72;
+        g *= 0.75;
+        b *= 0.8;
       }
 
       const p4 = idx * 4;
@@ -778,10 +939,10 @@ function getHullPixelAssets(): HullPixelAssets {
       px[p4 + 3] = 255;
 
       const rough = isGroove
-        ? 0.84
+        ? 0.92
         : rivetState === 1
-        ? 0.22
-        : Math.max(0.22, Math.min(0.56, 0.34 + (panelHash - 0.5) * 0.1 + (brushStreak - 0.5) * 0.08));
+        ? 0.68
+        : Math.max(0.68, Math.min(0.86, 0.76 + (panelHash - 0.5) * 0.08 + (brushStreak - 0.5) * 0.06));
       const rByte = Math.round(rough * 255);
       roughnessData[p4] = rByte;
       roughnessData[p4 + 1] = rByte;
@@ -819,22 +980,472 @@ function createLinerNormalTexture(): THREE.DataTexture {
   const size = 256;
   if (!cachedLinerHeightField) {
     const h = new Float32Array(size * size);
-    const cellW = 64;
-    const cellH = 32;
+    const panelSize = 64;
     for (let y = 0; y < size; y++) {
-      const py = y % cellH;
-      const ny = (py / cellH) * Math.PI;
+      const py = y % panelSize;
       for (let x = 0; x < size; x++) {
-        const px = x % cellW;
-        const nx = (px / cellW) * Math.PI;
-        const seam = px < 2 || px >= cellW - 1 || py < 2 || py >= cellH - 1 ? 0.12 : 1.0;
-        const pillow = Math.pow(Math.sin(nx) * Math.sin(ny), 0.55);
-        h[y * size + x] = 0.25 + 0.75 * pillow * seam;
+        const px = x % panelSize;
+        const isSeam = px < 2 || px >= panelSize - 1 || py < 2 || py >= panelSize - 1;
+        const isBevel = !isSeam && (px === 2 || py === 2 || px === panelSize - 2 || py === panelSize - 2);
+        const isRib =
+          !isSeam &&
+          py >= 9 &&
+          py <= panelSize - 10 &&
+          ((px >= 7 && px <= 13) || (px >= panelSize - 14 && px <= panelSize - 8));
+        const grain = (hash2D(x, Math.floor(y / 2), size, 307) - 0.5) * 0.06;
+        let val = 0.64 + grain;
+        if (isSeam) val = 0.14;
+        else if (isBevel) val = 0.78;
+        else if (isRib) val = 0.42;
+        h[y * size + x] = Math.max(0, Math.min(1, val));
       }
     }
     cachedLinerHeightField = h;
   }
-  return buildNormalDataTextureFromHeight('liner', cachedLinerHeightField, size, 2.4);
+  return buildNormalDataTextureFromHeight('liner_metal_v1', cachedLinerHeightField, size, 2.6);
+}
+
+interface BrushedMetalPixelAssets {
+  albedoCanvas: HTMLCanvasElement;
+  heightField: Float32Array;
+  size: number;
+}
+
+let cachedBrushedMetalAssets: BrushedMetalPixelAssets | null = null;
+
+function getBrushedMetalAssets(): BrushedMetalPixelAssets {
+  if (cachedBrushedMetalAssets) return cachedBrushedMetalAssets;
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const heightField = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const py = y % 128;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const lx = x % 256;
+      const idx = y * size + x;
+      const streak = tileValueNoise(u * 1.5, v * 32, 48, 521);
+      const micro = tileValueNoise(u * 4, v * 48, 96, 631);
+      const broad = tileFbm(u, v, 4, 3, 743);
+      const seam = lx < 2 || py < 2;
+      const delta = (streak - 0.5) * 26 + (micro - 0.5) * 14 + (broad - 0.5) * 12;
+      const tone = seam ? 98 : 178 + delta;
+
+      heightField[idx] = seam ? 0.18 : Math.max(0, Math.min(1, 0.62 + (streak - 0.5) * 0.22 + (micro - 0.5) * 0.1));
+      const p4 = idx * 4;
+      px[p4] = Math.max(0, Math.min(255, Math.round(tone * 0.96)));
+      px[p4 + 1] = Math.max(0, Math.min(255, Math.round(tone * 0.99)));
+      px[p4 + 2] = Math.max(0, Math.min(255, Math.round(tone * 1.03)));
+      px[p4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedBrushedMetalAssets = { albedoCanvas: c, heightField, size };
+  return cachedBrushedMetalAssets;
+}
+
+function createBrushedMetalTexture(): THREE.CanvasTexture {
+  return wrapCanvasTexture(getBrushedMetalAssets().albedoCanvas, { repeat: true, srgb: true });
+}
+
+function createBrushedMetalNormalTexture(): THREE.DataTexture {
+  const assets = getBrushedMetalAssets();
+  return buildNormalDataTextureFromHeight('brushed_metal', assets.heightField, assets.size, 1.8);
+}
+
+function createDarkAlloyTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('dark_alloy_hd_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const px = img.data;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      const py = y % 128;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const lx = x % 128;
+        const bead = tileValueNoise(u, v, 72, 419);
+        const streak = tileValueNoise(u, v * 16, 32, 509);
+        const seam = lx < 2 || py < 2;
+        const base = seam ? 28 : 54 + (bead - 0.5) * 14 + (streak - 0.5) * 10;
+        const p4 = (y * size + x) * 4;
+        px[p4] = Math.max(0, Math.min(255, Math.round(base * 0.88)));
+        px[p4 + 1] = Math.max(0, Math.min(255, Math.round(base)));
+        px[p4 + 2] = Math.max(0, Math.min(255, Math.round(base * 1.18)));
+        px[p4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+function createBrassTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('brass_hd_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const px = img.data;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const streak = tileValueNoise(u * 2, v * 28, 48, 811);
+        const patina = tileFbm(u, v, 5, 3, 887);
+        const d = (streak - 0.5) * 24 + (patina - 0.5) * 18;
+        const p4 = (y * size + x) * 4;
+        px[p4] = Math.max(0, Math.min(255, Math.round(196 + d)));
+        px[p4 + 1] = Math.max(0, Math.min(255, Math.round(150 + d * 0.8)));
+        px[p4 + 2] = Math.max(0, Math.min(255, Math.round(64 + d * 0.45)));
+        px[p4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+function createMarbleTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('marble_stone_hd_v1', () => {
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const px = img.data;
+
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const warpX = tileFbm(u, v, 3, 4, 313) * 0.34;
+        const warpY = tileFbm(u + 0.31, v + 0.17, 3, 4, 467) * 0.34;
+        const cloud = tileFbm(u + warpX * 0.5, v + warpY * 0.5, 4, 4, 599);
+
+        // Primary diagonal branching mineral veins + secondary hairline fissures
+        const band1 = Math.sin((u * 2.0 + v * 1.4 + warpX * 2.6 + warpY * 1.8) * Math.PI * 2);
+        const veinMain = Math.pow(1.0 - Math.abs(band1), 10.0);
+        const band2 = Math.sin((u * 3.0 - v * 2.2 + warpY * 3.2) * Math.PI * 2);
+        const veinFine = Math.pow(1.0 - Math.abs(band2), 14.0) * 0.65;
+        const mineralSpeck = (tileValueNoise(u, v, 64, 719) - 0.5) * 6;
+
+        // Soft warm alabaster-slate marble base with charcoal & warm taupe veins
+        let r = 198 + (cloud - 0.5) * 26 + mineralSpeck;
+        let g = 200 + (cloud - 0.5) * 24 + mineralSpeck;
+        let b = 203 + (cloud - 0.5) * 22 + mineralSpeck;
+
+        const veinStrength = Math.min(1, veinMain * 0.78 + veinFine * 0.45);
+        r = r * (1 - veinStrength) + 74 * veinStrength;
+        g = g * (1 - veinStrength) + 80 * veinStrength;
+        b = b * (1 - veinStrength) + 92 * veinStrength;
+
+        // Subtle warm golden-taupe accent trace inside main vein core
+        const warmCore = Math.pow(veinMain, 2.4) * 0.32;
+        r += warmCore * 48;
+        g += warmCore * 28;
+        b -= warmCore * 10;
+
+        const p4 = (y * size + x) * 4;
+        px[p4] = Math.max(0, Math.min(255, Math.round(r)));
+        px[p4 + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        px[p4 + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        px[p4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+interface CushionPixelAssets {
+  albedoCanvas: HTMLCanvasElement;
+  heightField: Float32Array;
+  size: number;
+}
+
+let cachedCushionAssets: CushionPixelAssets | null = null;
+
+function getCushionAssets(): CushionPixelAssets {
+  if (cachedCushionAssets) return cachedCushionAssets;
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const heightField = new Float32Array(size * size);
+  const cell = 64;
+
+  for (let y = 0; y < size; y++) {
+    const py = y % cell;
+    const ny = (py / cell) * Math.PI;
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const pxCoord = x % cell;
+      const nx = (pxCoord / cell) * Math.PI;
+      const u = x / size;
+      const idx = y * size + x;
+
+      // Woven fabric warp/weft crosshatch + tufted cushion swell
+      const weave = 0.5 + 0.5 * Math.sin(x * 1.45) * Math.sin(y * 1.45);
+      const slub = tileValueNoise(u, v, 32, 337);
+      const puff = Math.pow(Math.sin(nx) * Math.sin(ny), 0.42);
+      const seam = pxCoord < 2 || pxCoord >= cell - 1 || py < 2 || py >= cell - 1;
+      const h = seam ? 0.16 : 0.34 + puff * 0.54 + weave * 0.12;
+      heightField[idx] = h;
+
+      const delta = (puff - 0.65) * 18 + (weave - 0.5) * 12 + (slub - 0.5) * 10 - (seam ? 18 : 0);
+      const p4 = idx * 4;
+      px[p4] = Math.max(0, Math.min(255, Math.round(35 + delta)));
+      px[p4 + 1] = Math.max(0, Math.min(255, Math.round(56 + delta * 1.1)));
+      px[p4 + 2] = Math.max(0, Math.min(255, Math.round(86 + delta * 1.3)));
+      px[p4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedCushionAssets = { albedoCanvas: c, heightField, size };
+  return cachedCushionAssets;
+}
+
+function createCushionTexture(): THREE.CanvasTexture {
+  return wrapCanvasTexture(getCushionAssets().albedoCanvas, { repeat: true, srgb: true });
+}
+
+function createCushionNormalTexture(): THREE.DataTexture {
+  const assets = getCushionAssets();
+  return buildNormalDataTextureFromHeight('cushion_fabric_v1', assets.heightField, assets.size, 2.4);
+}
+
+function createLinenTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('linen_fabric_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const px = img.data;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const warp = Math.sin(x * 1.6);
+        const weft = Math.sin(y * 1.6);
+        const fold = Math.sin(v * Math.PI * 4) * 5;
+        const slub = (tileValueNoise(u, v, 24, 619) - 0.5) * 12;
+        const delta = warp * 4 + weft * 4 + fold + slub;
+        const p4 = (y * size + x) * 4;
+        px[p4] = Math.max(0, Math.min(255, Math.round(196 + delta)));
+        px[p4 + 1] = Math.max(0, Math.min(255, Math.round(204 + delta)));
+        px[p4 + 2] = Math.max(0, Math.min(255, Math.round(214 + delta)));
+        px[p4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    // Subtle stitched hem lines
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(8, 8, size - 16, size - 16);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+function createTreadBeltTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('tread_belt_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#151c26';
+    ctx.fillRect(0, 0, size, size);
+
+    // Vulcanized rubber tread slats & safety yellow edge stripes
+    for (let x = 0; x < size; x += 16) {
+      ctx.fillStyle = '#1e2736';
+      ctx.fillRect(x + 2, 18, 10, size - 36);
+      ctx.fillStyle = '#0c1118';
+      ctx.fillRect(x + 12, 18, 4, size - 36);
+    }
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(0, 6, size, 6);
+    ctx.fillRect(0, size - 12, size, 6);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
+    ctx.fillRect(0, size * 0.5 - 2, size, 4);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+function createCargoBagTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('cargo_bag_ripstop_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#cfd7e2';
+    ctx.fillRect(0, 0, size, size);
+
+    // Ripstop nylon cross-grid
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.16)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < size; i += 16) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+    }
+    // Reinforced stitched panel seams & cargo manifest label patch
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(10, 10, size - 20, size - 20);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.fillRect(28, 36, size - 56, 18);
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.52)';
+    ctx.fillRect(88, 92, 80, 44);
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.48)';
+    ctx.fillRect(98, 106, 60, 6);
+    ctx.fillRect(98, 118, 42, 5);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { srgb: true });
+}
+
+function createShieldQuiltTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('shield_quilt_dark_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#384556';
+    ctx.fillRect(0, 0, size, size);
+
+    // Dark Kevlar / boron-polyethylene storm-shield quilted cells (zero white)
+    const cell = 64;
+    for (let y = 0; y < size; y += cell) {
+      for (let x = 0; x < size; x += cell) {
+        const g = ctx.createRadialGradient(x + 32, y + 28, 4, x + 32, y + 32, 42);
+        g.addColorStop(0, '#4f5f75');
+        g.addColorStop(0.7, '#3c495b');
+        g.addColorStop(1, '#293444');
+        ctx.fillStyle = g;
+        ctx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+      }
+    }
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
+}
+
+function createBatteryBladeTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('battery_blade_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#2e3a4a';
+    ctx.fillRect(0, 0, size, size);
+
+    // PDU module faceplates + cooling louver slots + status LEDs
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(8, 8, size - 16, size - 16);
+    for (let lx = 24; lx < 168; lx += 14) {
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(lx, 34, 8, size - 68);
+    }
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(184, 34, 52, size - 68);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(194, 54, 14, 14);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(214, 54, 14, 14);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(194, 88, 34, 8);
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { srgb: true });
+}
+
+function createAirlockDoorTexture(): THREE.CanvasTexture {
+  const canvas = getCachedCanvas('airlock_door_v1', () => {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#2a3544';
+    ctx.fillRect(0, 0, size, size);
+
+    const cx = 128;
+    const cy = 128;
+    const rad = ctx.createRadialGradient(cx, cy, 12, cx, cy, 118);
+    rad.addColorStop(0, '#475569');
+    rad.addColorStop(0.65, '#334155');
+    rad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = rad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 116, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Concentric O-ring seal groove & radial locking sectors
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 98, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 82, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 28, cy + Math.sin(a) * 28);
+      ctx.lineTo(cx + Math.cos(a) * 94, cy + Math.sin(a) * 94);
+      ctx.stroke();
+    }
+    return c;
+  });
+  return wrapCanvasTexture(canvas, { srgb: true });
 }
 
 interface GoldFoilPixelAssets {
@@ -1358,6 +1969,19 @@ export function createSceneTexturePack(
   defineLazy('hullRoughnessTex', () => createHullRoughnessTexture());
   defineLazy('linerTex', () => createAcousticLinerTexture());
   defineLazy('linerNormalTex', () => createLinerNormalTexture());
+  defineLazy('brushedMetalTex', () => createBrushedMetalTexture());
+  defineLazy('brushedMetalNormalTex', () => createBrushedMetalNormalTexture());
+  defineLazy('darkAlloyTex', () => createDarkAlloyTexture());
+  defineLazy('brassTex', () => createBrassTexture());
+  defineLazy('marbleTex', () => createMarbleTexture());
+  defineLazy('cushionTex', () => createCushionTexture());
+  defineLazy('cushionNormalTex', () => createCushionNormalTexture());
+  defineLazy('linenTex', () => createLinenTexture());
+  defineLazy('treadBeltTex', () => createTreadBeltTexture());
+  defineLazy('cargoBagTex', () => createCargoBagTexture());
+  defineLazy('shieldQuiltTex', () => createShieldQuiltTexture());
+  defineLazy('batteryBladeTex', () => createBatteryBladeTexture());
+  defineLazy('airlockDoorTex', () => createAirlockDoorTexture());
   defineLazy('floorTex', () => createDeckFloorTexture());
   defineLazy('goldFoilTex', () => createGoldFoilTexture());
   defineLazy('goldFoilBumpTex', () => createGoldFoilBumpTexture());
@@ -1366,6 +1990,8 @@ export function createSceneTexturePack(
   defineLazy('medTex', () => createMedicalCrossTexture());
   defineLazy('workScreenTex', () => createTelemetryScreenTexture('work'));
   defineLazy('ecgScreenTex', () => createTelemetryScreenTexture('ecg'));
+  defineLazy('exerciseScreenTex', () => createTelemetryScreenTexture('exercise'));
+  defineLazy('eclssScreenTex', () => createTelemetryScreenTexture('eclss'));
   defineLazy('bathTileTex', () => createBathTileTexture());
   defineLazy('earthTex', () => createEarthTexture());
   defineLazy('earthCloudsTex', () => createEarthCloudsTexture());
@@ -1713,66 +2339,79 @@ function createOutpostSharedMats(
 
   return {
     alloyMat: new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
+      map: textures.brushedMetalTex,
+      color: 0xbac6d4,
       normalMap: textures.hullNormalTex,
       normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.34,
-      metalness: 0.84,
+      roughness: 0.64,
+      metalness: 0.56,
+      envMapIntensity: 0.08,
     }),
     whiteCeramicMat: new THREE.MeshStandardMaterial({
       map: textures.hullTex,
       normalMap: textures.hullNormalTex,
       normalScale: new THREE.Vector2(0.7, 0.7),
-      color: env === 'mars' ? 0xe7dfd6 : 0xe9eef4,
-      roughness: 0.56,
-      metalness: 0.16,
+      color: env === 'mars' ? 0xd9cfc4 : 0xd6dde6,
+      roughness: 0.72,
+      metalness: 0.14,
+      envMapIntensity: 0.06,
     }),
     darkMetal: new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
+      map: textures.darkAlloyTex,
+      color: 0x3b485b,
       normalMap: textures.hullNormalTex,
       normalScale: new THREE.Vector2(0.35, 0.35),
-      roughness: 0.44,
-      metalness: 0.8,
+      roughness: 0.68,
+      metalness: 0.52,
+      envMapIntensity: 0.07,
     }),
     tireRubberMat: new THREE.MeshStandardMaterial({
       map: env === 'mars' ? textures.rockTex : null,
       normalMap: textures.rockNormalTex,
       normalScale: new THREE.Vector2(0.55, 0.55),
       color: env === 'mars' ? 0x4b3830 : 0x1e242c,
-      roughness: 0.9,
-      metalness: 0.08,
+      roughness: 0.92,
+      metalness: 0.06,
+      envMapIntensity: 0.04,
     }),
     goldFoil: new THREE.MeshStandardMaterial({
-      color: 0xe69516,
-      normalMap: textures.bumpTex,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.24,
-      metalness: 0.92,
+      map: textures.goldFoilTex,
+      bumpMap: textures.goldFoilBumpTex,
+      bumpScale: 0.02,
+      color: 0xffffff,
+      roughness: 0.56,
+      metalness: 0.62,
+      envMapIntensity: 0.08,
     }),
     solarMat: new THREE.MeshStandardMaterial({
       map: textures.solarTex,
-      roughness: 0.18,
-      metalness: 0.78,
+      roughness: 0.76,
+      metalness: 0.14,
+      envMapIntensity: 0.05,
     }),
     dishMat: new THREE.MeshStandardMaterial({
-      color: 0xf1f5f9,
-      roughness: 0.32,
-      metalness: 0.25,
+      map: textures.brushedMetalTex,
+      color: 0xc2ccd8,
+      roughness: 0.68,
+      metalness: 0.28,
+      envMapIntensity: 0.06,
       side: THREE.DoubleSide,
     }),
     phasedMat: new THREE.MeshStandardMaterial({
       map: textures.phasedArrayTex,
-      roughness: 0.24,
-      metalness: 0.72,
+      roughness: 0.64,
+      metalness: 0.36,
+      envMapIntensity: 0.06,
     }),
     glassMat: new THREE.MeshPhysicalMaterial({
       color: 0x0b1a2d,
       emissive: 0x09243d,
       emissiveIntensity: 0.35,
-      roughness: 0.1,
-      metalness: 0.15,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.1,
+      roughness: 0.18,
+      metalness: 0.12,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.25,
+      envMapIntensity: 0.08,
     }),
     hazardMat: new THREE.MeshStandardMaterial({
       color: 0xd97706,
@@ -3421,13 +4060,44 @@ export function buildSurfaceCommsRoofArray(
   modHeight: number,
   textures: SceneTexturePack
 ) {
-  const ringMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.32, metalness: 0.86 });
-  const titaniumMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.88 });
-  const kaptonGoldMat = new THREE.MeshStandardMaterial({ color: 0xe69516, roughness: 0.22, metalness: 0.92 });
-  const phasedMat = new THREE.MeshStandardMaterial({
+  const ringMat = new THREE.MeshPhysicalMaterial({
+    map: textures.brushedMetalTex,
+    color: 0x89b3de,
+    roughness: 0.78,
+    metalness: 0.16,
+    specularIntensity: 0.03,
+    clearcoat: 0,
+    envMapIntensity: 0,
+  });
+  const titaniumMat = new THREE.MeshPhysicalMaterial({
+    map: textures.brushedMetalTex,
+    normalMap: textures.brushedMetalNormalTex,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    color: 0xcfe5fc,
+    roughness: 0.76,
+    metalness: 0.16,
+    specularIntensity: 0.04,
+    clearcoat: 0,
+    envMapIntensity: 0,
+  });
+  const kaptonGoldMat = new THREE.MeshPhysicalMaterial({
+    map: textures.goldFoilTex,
+    bumpMap: textures.goldFoilBumpTex,
+    bumpScale: 0.022,
+    color: 0xffffff,
+    roughness: 0.68,
+    metalness: 0.22,
+    specularIntensity: 0.05,
+    clearcoat: 0,
+    envMapIntensity: 0,
+  });
+  const phasedMat = new THREE.MeshPhysicalMaterial({
     map: textures.phasedArrayTex,
-    roughness: 0.22,
-    metalness: 0.72,
+    roughness: 0.8,
+    metalness: 0.12,
+    specularIntensity: 0.03,
+    clearcoat: 0,
+    envMapIntensity: 0,
   });
   const topY = modHeight * 0.5;
 
@@ -3457,7 +4127,14 @@ export function buildSurfaceCommsRoofArray(
   dishGroup.add(
     new THREE.Mesh(
       new THREE.LatheGeometry(pts, 24),
-      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.24, side: THREE.DoubleSide })
+      new THREE.MeshStandardMaterial({
+        map: textures.brushedMetalTex,
+        color: 0xd4e8fc,
+        roughness: 0.76,
+        metalness: 0.16,
+        envMapIntensity: 0,
+        side: THREE.DoubleSide,
+      })
     )
   );
   const feed = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.1, 12), kaptonGoldMat);
@@ -3480,72 +4157,117 @@ export function buildOrbitalSatelliteHardware(
   modGroup: THREE.Group,
   modLength: number,
   modHeight: number,
-  textures: SceneTexturePack
+  textures: SceneTexturePack,
+  options?: {
+    width?: number;
+    shape?: string;
+    upperGroup?: THREE.Group;
+    lowerGroup?: THREE.Group;
+  }
 ) {
-  const ringMat = new THREE.MeshPhysicalMaterial({
-    color: 0x3a4659,
-    roughness: 0.34,
-    metalness: 0.9,
-    anisotropy: 0.5,
+  const modWidth = options?.width ?? modHeight;
+  const shape = options?.shape ?? 'cylindrical';
+  const upperTarget = options?.upperGroup ?? modGroup;
+  const lowerTarget = options?.lowerGroup ?? modGroup;
+  const isBox = shape === 'rectangular' || shape === 'square';
+  const isSphere = shape === 'spherical';
+
+  const ringMat = new THREE.MeshStandardMaterial({
+    map: textures.brushedMetalTex,
+    color: 0x89b3de,
+    roughness: 0.78,
+    metalness: 0.16,
+    envMapIntensity: 0,
   });
-  const titaniumMat = new THREE.MeshPhysicalMaterial({
-    color: 0xaab7c7,
-    roughness: 0.24,
-    metalness: 0.92,
-    anisotropy: 0.65,
+  const titaniumMat = new THREE.MeshStandardMaterial({
+    map: textures.brushedMetalTex,
+    normalMap: textures.brushedMetalNormalTex,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    color: 0xcfe5fc,
+    roughness: 0.76,
+    metalness: 0.16,
+    envMapIntensity: 0,
   });
-  const kaptonGoldMat = new THREE.MeshPhysicalMaterial({
+  const kaptonGoldMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.goldFoilTex,
     bumpMap: textures.goldFoilBumpTex,
     bumpScale: 0.025,
-    roughness: 0.2,
-    metalness: 0.96,
+    roughness: 0.68,
+    metalness: 0.22,
+    envMapIntensity: 0,
   });
-  const brassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xc59a3e,
-    roughness: 0.26,
-    metalness: 0.92,
+  const brassMat = new THREE.MeshStandardMaterial({
+    map: textures.brassTex,
+    color: 0xe3b85a,
+    roughness: 0.7,
+    metalness: 0.22,
+    envMapIntensity: 0,
   });
-  const solarMat = new THREE.MeshPhysicalMaterial({
+  const solarMat = new THREE.MeshStandardMaterial({
     map: textures.solarTex,
-    roughness: 0.24,
-    metalness: 0.45,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.22,
+    roughness: 0.84,
+    metalness: 0.08,
+    envMapIntensity: 0,
   });
 
-  const radius = modHeight * 0.5;
-  const topY = radius;
+  const radius = Math.min(modWidth, modHeight) * 0.5;
+  const rSphere = Math.min(modLength, modWidth, modHeight) * 0.5;
+  const topY = isBox ? modHeight * 0.5 + 0.08 : isSphere ? rSphere : modHeight * 0.5;
 
-  // 1. Upper Angled Lattice Truss Mast + Dual Parallel Solar Array Wings (matches reference silhouette)
-  const mastBaseX = -modLength * 0.16;
-  const mastBaseY = topY - 0.02;
-  const mastBaseZ = -0.3;
-  const mastTopX = -modLength * 0.23;
-  const mastTopY = topY + 2.25;
-  const mastTopZ = -1.25;
+  const surfaceYAt = (x: number, z: number): number => {
+    if (isSphere) {
+      const sq = Math.max(0.4, rSphere * rSphere - x * x - z * z);
+      return Math.sqrt(sq) - 0.06;
+    }
+    return topY;
+  };
+
+  // 1. Upper Angled Lattice Truss Mast + Dual Parallel Solar Array Wings
+  const mastBaseX = -modLength * 0.15;
+  const mastBaseZ = isBox ? -Math.min(0.9, modWidth * 0.15) : -0.26;
+  const mastBaseY = surfaceYAt(mastBaseX, mastBaseZ) - 0.04;
+  const mastTopX = -modLength * 0.22;
+  const mastTopY = topY + (isBox ? 2.15 : 2.25);
+  const mastTopZ = mastBaseZ - 0.95;
 
   const mastGroup = new THREE.Group();
-  const addStrut = (a: THREE.Vector3, b: THREE.Vector3, r: number, mat: THREE.Material) => {
+  const addStrut = (
+    target: THREE.Group,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    r: number,
+    mat: THREE.Material
+  ) => {
     const dir = b.clone().sub(a);
     const len = dir.length();
     if (len < 0.01) return;
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), mat);
     mesh.position.copy(a).add(b).multiplyScalar(0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-    mastGroup.add(mesh);
+    target.add(mesh);
   };
 
   // 3-chord open lattice truss boom with diagonal lacing
-  const mastSpan = new THREE.Vector3(mastTopX - mastBaseX, mastTopY - mastBaseY, mastTopZ - mastBaseZ);
+  const mastSpan = new THREE.Vector3(
+    mastTopX - mastBaseX,
+    mastTopY - mastBaseY,
+    mastTopZ - mastBaseZ
+  );
   const mastFwd = mastSpan.clone().normalize();
-  const mastSide = new THREE.Vector3().crossVectors(mastFwd, new THREE.Vector3(0, 1, 0)).normalize().multiplyScalar(0.11);
-  const mastUp = new THREE.Vector3().crossVectors(mastSide, mastFwd).normalize().multiplyScalar(0.11);
+  const mastSide = new THREE.Vector3()
+    .crossVectors(mastFwd, new THREE.Vector3(0, 1, 0))
+    .normalize()
+    .multiplyScalar(0.11);
+  const mastUp = new THREE.Vector3()
+    .crossVectors(mastSide, mastFwd)
+    .normalize()
+    .multiplyScalar(0.11);
   const chordOffsets = [mastSide.clone(), mastSide.clone().negate(), mastUp.clone()];
   const bays = 8;
   for (const off of chordOffsets) {
     addStrut(
+      mastGroup,
       new THREE.Vector3(mastBaseX, mastBaseY, mastBaseZ).add(off),
       new THREE.Vector3(mastTopX, mastTopY, mastTopZ).add(off),
       0.018,
@@ -3559,13 +4281,25 @@ export function buildOrbitalSatelliteHardware(
     const p1 = new THREE.Vector3(mastBaseX, mastBaseY, mastBaseZ).addScaledVector(mastSpan, t1);
     for (let c = 0; c < chordOffsets.length; c++) {
       const nextC = (c + 1) % chordOffsets.length;
-      addStrut(p0.clone().add(chordOffsets[c]), p0.clone().add(chordOffsets[nextC]), 0.012, ringMat);
-      addStrut(p0.clone().add(chordOffsets[c]), p1.clone().add(chordOffsets[nextC]), 0.011, titaniumMat);
+      addStrut(
+        mastGroup,
+        p0.clone().add(chordOffsets[c]),
+        p0.clone().add(chordOffsets[nextC]),
+        0.012,
+        ringMat
+      );
+      addStrut(
+        mastGroup,
+        p0.clone().add(chordOffsets[c]),
+        p1.clone().add(chordOffsets[nextC]),
+        0.011,
+        titaniumMat
+      );
     }
   }
-  modGroup.add(mastGroup);
+  upperTarget.add(mastGroup);
 
-  // Dual upper parallel photovoltaic wings attached near top of truss mast (angled cleanly toward camera)
+  // Dual upper parallel photovoltaic wings attached near top of truss mast
   const wingLen = Math.min(5.5, modLength * 0.46);
   for (const [wyOff, wzOff] of [
     [-0.24, 0.34],
@@ -3577,75 +4311,101 @@ export function buildOrbitalSatelliteHardware(
     const frame = new THREE.Mesh(new THREE.BoxGeometry(wingLen + 0.16, 0.045, 0.78), titaniumMat);
     frame.position.set(wx, wy, wz);
     frame.rotation.x = 0.86;
-    modGroup.add(frame);
+    upperTarget.add(frame);
 
     const cells = new THREE.Mesh(new THREE.BoxGeometry(wingLen - 0.04, 0.06, 0.68), solarMat);
     cells.position.copy(frame.position);
     cells.rotation.copy(frame.rotation);
-    modGroup.add(cells);
+    upperTarget.add(cells);
 
     for (const tip of [-wingLen / 2 - 0.05, wingLen / 2 + 0.05]) {
       const endBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.075, 0.82), brassMat);
       endBar.position.set(wx + tip, wy, wz);
       endBar.rotation.copy(frame.rotation);
-      modGroup.add(endBar);
+      upperTarget.add(endBar);
     }
   }
 
-  // 2. Foreground Lower Articulated Twin-Panel Solar Wing (hinged from lower-front cutaway sill)
-  const lowerWingX = -modLength * 0.14;
-  const lowerWingLen = Math.min(5.8, modLength * 0.48);
-  const deckYApprox = -radius * 0.35;
-  const sillZApprox = Math.sqrt(Math.max(0.2, radius * radius - deckYApprox * deckYApprox));
-  for (const hx of [-1.25, 1.25]) {
-    const hingeArm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 1.35, 10), titaniumMat);
-    hingeArm.position.set(lowerWingX + hx, deckYApprox - 0.36, sillZApprox + 0.46);
-    hingeArm.rotation.x = Math.PI / 2 - 0.46;
-    modGroup.add(hingeArm);
+  // 2. Foreground Lower Articulated Twin-Panel Solar Wing (always outside & forward of the hull)
+  const lowerWingX = isSphere ? 0 : -modLength * 0.12;
+  const lowerWingLen = Math.min(5.6, modLength * 0.48);
+  const hingeY = isBox
+    ? -modHeight * 0.5 + 0.12
+    : isSphere
+    ? -rSphere * 0.56
+    : -radius * 0.52;
+  const hullFrontZ = isBox
+    ? modWidth * 0.5 + 0.06
+    : isSphere
+    ? Math.sqrt(Math.max(0.4, rSphere * rSphere - hingeY * hingeY - lowerWingX * lowerWingX)) + 0.06
+    : Math.sqrt(Math.max(0.4, radius * radius - hingeY * hingeY)) + 0.08;
 
-    const hingeJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.16, 12), brassMat);
+  // Hull-mounted structural hinge beam connecting lower solar array cleanly to the satellite body
+  const mountRail = new THREE.Mesh(
+    new THREE.BoxGeometry(Math.min(3.1, lowerWingLen * 0.62), 0.1, 0.18),
+    ringMat
+  );
+  mountRail.position.set(lowerWingX, hingeY - 0.04, hullFrontZ);
+  lowerTarget.add(mountRail);
+
+  const farStrutZ = hullFrontZ + 2.08;
+  const farStrutY = hingeY - 0.92;
+  for (const hx of [-1.2, 1.2]) {
+    const startPt = new THREE.Vector3(lowerWingX + hx, hingeY - 0.04, hullFrontZ);
+    const endPt = new THREE.Vector3(lowerWingX + hx, farStrutY, farStrutZ);
+    addStrut(lowerTarget, startPt, endPt, 0.038, titaniumMat);
+
+    const hingeJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.18, 12), brassMat);
     hingeJoint.rotation.z = Math.PI / 2;
-    hingeJoint.position.set(lowerWingX + hx, deckYApprox - 0.06, sillZApprox + 0.04);
-    modGroup.add(hingeJoint);
+    hingeJoint.position.copy(startPt);
+    lowerTarget.add(hingeJoint);
   }
   for (let pIdx = 0; pIdx < 2; pIdx++) {
-    const pz = sillZApprox + 0.56 + pIdx * 0.72;
-    const py = deckYApprox - 0.38 - pIdx * 0.54;
-    const panelFrame = new THREE.Mesh(new THREE.BoxGeometry(lowerWingLen + 0.16, 0.048, 0.86), titaniumMat);
+    const pz = hullFrontZ + 1.12 + pIdx * 0.82;
+    const py = hingeY - 0.45 - pIdx * 0.48;
+    const panelFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(lowerWingLen + 0.16, 0.048, 0.84),
+      titaniumMat
+    );
     panelFrame.position.set(lowerWingX, py, pz);
     panelFrame.rotation.x = 0.78;
-    modGroup.add(panelFrame);
+    lowerTarget.add(panelFrame);
 
-    const panelCells = new THREE.Mesh(new THREE.BoxGeometry(lowerWingLen - 0.06, 0.064, 0.76), solarMat);
+    const panelCells = new THREE.Mesh(
+      new THREE.BoxGeometry(lowerWingLen - 0.06, 0.064, 0.74),
+      solarMat
+    );
     panelCells.position.copy(panelFrame.position);
     panelCells.rotation.copy(panelFrame.rotation);
-    modGroup.add(panelCells);
+    lowerTarget.add(panelCells);
 
     for (const tip of [-lowerWingLen / 2 - 0.04, lowerWingLen / 2 + 0.04]) {
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.078, 0.9), brassMat);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.078, 0.88), brassMat);
       cap.position.set(lowerWingX + tip, py, pz);
       cap.rotation.copy(panelFrame.rotation);
-      modGroup.add(cap);
+      lowerTarget.add(cap);
     }
   }
 
   // 3. Dorsal Gold Kapton Avionics Saddle + Sculpted Gold Parabolic Dish + Twin Small Dorsal Solar Panels
-  const dishX = modLength * 0.04;
-  const dishZ = -0.14;
+  const dishX = modLength * 0.05;
+  const dishZ = isBox ? -Math.min(0.6, modWidth * 0.1) : -0.14;
+  const dishBaseY = surfaceYAt(dishX, dishZ);
+
   const avionicsSaddle = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.24, 0.7), kaptonGoldMat);
-  avionicsSaddle.position.set(dishX - 0.26, topY + 0.08, dishZ);
-  modGroup.add(avionicsSaddle);
+  avionicsSaddle.position.set(dishX - 0.26, dishBaseY + 0.08, dishZ);
+  upperTarget.add(avionicsSaddle);
 
   const saddleRail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.06, 0.76), titaniumMat);
-  saddleRail.position.set(dishX - 0.26, topY - 0.02, dishZ);
-  modGroup.add(saddleRail);
+  saddleRail.position.set(dishX - 0.26, dishBaseY - 0.02, dishZ);
+  upperTarget.add(saddleRail);
 
   const dishMast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.52, 12), ringMat);
-  dishMast.position.set(dishX + 0.1, topY + 0.34, dishZ);
-  modGroup.add(dishMast);
+  dishMast.position.set(dishX + 0.1, dishBaseY + 0.34, dishZ);
+  upperTarget.add(dishMast);
 
   const dishGroup = new THREE.Group();
-  dishGroup.position.set(dishX + 0.1, topY + 0.64, dishZ);
+  dishGroup.position.set(dishX + 0.1, dishBaseY + 0.64, dishZ);
   dishGroup.rotation.x = 0.38;
   dishGroup.rotation.z = 0.26;
 
@@ -3654,13 +4414,14 @@ export function buildOrbitalSatelliteHardware(
     const t = i / 12;
     lathePts.push(new THREE.Vector2(t * 0.86, t * t * 0.29));
   }
-  const dishMat = new THREE.MeshPhysicalMaterial({
+  const dishMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.goldFoilTex,
     bumpMap: textures.goldFoilBumpTex,
     bumpScale: 0.032,
-    roughness: 0.18,
-    metalness: 0.96,
+    roughness: 0.68,
+    metalness: 0.22,
+    envMapIntensity: 0,
     side: THREE.DoubleSide,
   });
   const parabola = new THREE.Mesh(new THREE.LatheGeometry(lathePts, 36), dishMat);
@@ -3684,23 +4445,24 @@ export function buildOrbitalSatelliteHardware(
     strut.rotateX(Math.PI / 2);
     dishGroup.add(strut);
   }
-  modGroup.add(dishGroup);
+  upperTarget.add(dishGroup);
 
-  // Twin small dorsal solar/comms panels next to the dish (matching reference)
-  for (const px of [dishX + 1.08, dishX + 1.92]) {
+  // Twin small dorsal solar/comms panels next to the dish
+  for (const px of [dishX + 1.04, dishX + 1.84]) {
+    const pBaseY = surfaceYAt(px, -0.52);
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.66, 8), ringMat);
-    stem.position.set(px, topY + 0.33, -0.52);
-    modGroup.add(stem);
+    stem.position.set(px, pBaseY + 0.33, -0.52);
+    upperTarget.add(stem);
 
     const miniFrame = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.04, 0.68), titaniumMat);
-    miniFrame.position.set(px, topY + 0.74, -0.68);
+    miniFrame.position.set(px, pBaseY + 0.74, -0.68);
     miniFrame.rotation.x = 0.84;
-    modGroup.add(miniFrame);
+    upperTarget.add(miniFrame);
 
     const miniCells = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.052, 0.6), solarMat);
     miniCells.position.copy(miniFrame.position);
     miniCells.rotation.copy(miniFrame.rotation);
-    modGroup.add(miniCells);
+    upperTarget.add(miniCells);
   }
 }
 
@@ -3724,25 +4486,85 @@ export function buildDetailedZoneDiorama(
   const { effLength: outerL, effWidth: outerW, effHeight: H } = getEffectiveDimensions(zone);
   const cat = ZONE_CATALOG[zone.type];
   const baseColor = new THREE.Color(cat.color);
-  const opacity = dimHealthy && !hasCritical && !hasWarning && !isSelected ? 0.22 : 1.0;
-  const transparent = opacity < 1.0;
+  const opacity = 1.0;
+  const transparent = false;
 
-  // Subtle metallic floor baseplate (highlights only when selected or flagged)
+  // Color-tinted floor baseplate + crisp 4-sided perimeter boundary curb + corner posts
+  const padBaseHex = new THREE.Color(0x283648).lerp(baseColor, 0.24).getHex();
   const padMat = new THREE.MeshStandardMaterial({
-    color: hasCritical || hasWarning ? 0xdc6262 : isSelected ? 0x38bdf8 : 0x303b4a,
-    roughness: 0.42,
-    metalness: 0.55,
+    color: padBaseHex,
+    roughness: 0.55,
+    metalness: 0.22,
     transparent: true,
-    opacity: transparent ? 0.14 : hasCritical || hasWarning || isSelected ? 0.32 : 0.18,
+    opacity: 0.42,
   });
   const pad = new THREE.Mesh(
-    new THREE.BoxGeometry(Math.max(0.25, outerL - 0.12), 0.014, Math.max(0.25, outerW - 0.12)),
+    new THREE.BoxGeometry(Math.max(0.25, outerL - 0.08), 0.014, Math.max(0.25, outerW - 0.08)),
     padMat
   );
   pad.position.y = 0.01;
   pad.receiveShadow = true;
-  pad.userData = { zoneId: zone.id, moduleId: zone.moduleId };
+  pad.userData = { zoneId: zone.id, moduleId: zone.moduleId, isZonePad: true };
   outerGroup.add(pad);
+
+  // Crisp 4-sided raised metallic boundary frame + zone color inlay strip + corner posts
+  const curbFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x627c9c,
+    roughness: 0.68,
+    metalness: 0.22,
+    envMapIntensity: 0,
+  });
+  const curbAccentMat = new THREE.MeshStandardMaterial({
+    color: baseColor.clone(),
+    emissive: baseColor.clone(),
+    emissiveIntensity: 0.28,
+    roughness: 0.46,
+    metalness: 0.14,
+    envMapIntensity: 0,
+  });
+  const curbThick = 0.044;
+  const curbH = 0.046;
+  const fullEdgeL = Math.max(0.3, outerL - 0.02);
+  const fullEdgeW = Math.max(0.3, outerW - 0.02);
+
+  for (const sz of [-fullEdgeW / 2 + curbThick / 2, fullEdgeW / 2 - curbThick / 2]) {
+    const curb = new THREE.Mesh(
+      new THREE.BoxGeometry(fullEdgeL, curbH, curbThick),
+      curbFrameMat
+    );
+    curb.position.set(0, curbH / 2 + 0.004, sz);
+    outerGroup.add(curb);
+
+    const accent = new THREE.Mesh(
+      new THREE.BoxGeometry(fullEdgeL - 0.04, 0.016, 0.022),
+      curbAccentMat
+    );
+    accent.position.set(0, curbH + 0.012, sz);
+    outerGroup.add(accent);
+  }
+  const sideCurbSpan = Math.max(0.12, fullEdgeW - curbThick * 2 - 0.004);
+  for (const sx of [-fullEdgeL / 2 + curbThick / 2, fullEdgeL / 2 - curbThick / 2]) {
+    const curb = new THREE.Mesh(
+      new THREE.BoxGeometry(curbThick, curbH, sideCurbSpan),
+      curbFrameMat
+    );
+    curb.position.set(sx, curbH / 2 + 0.004, 0);
+    outerGroup.add(curb);
+
+    const accent = new THREE.Mesh(
+      new THREE.BoxGeometry(0.022, 0.016, sideCurbSpan - 0.02),
+      curbAccentMat
+    );
+    accent.position.set(sx, curbH + 0.012, 0);
+    outerGroup.add(accent);
+  }
+  for (const cx of [-fullEdgeL / 2 + 0.03, fullEdgeL / 2 - 0.03]) {
+    for (const cz of [-fullEdgeW / 2 + 0.03, fullEdgeW / 2 - 0.03]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.095, 0.06), curbAccentMat);
+      post.position.set(cx, 0.052, cz);
+      outerGroup.add(post);
+    }
+  }
 
   // Invisible raycast target
   const proxyH = Math.min(H, 1.45);
@@ -3754,20 +4576,20 @@ export function buildDetailedZoneDiorama(
   hitProxy.userData = { zoneId: zone.id, moduleId: zone.moduleId };
   outerGroup.add(hitProxy);
 
-  if (isSelected || hasCritical || hasWarning) {
-    const edgeColor = isSelected ? 0x38bdf8 : 0xef4444;
-    const boxOutline = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(outerL + 0.02, H - 0.04, outerW + 0.02)),
-      new THREE.LineBasicMaterial({
-        color: edgeColor,
-        transparent: true,
-        opacity: 0.92,
-      })
-    );
-    boxOutline.position.y = (H - 0.04) / 2 + 0.02;
-    boxOutline.userData = { ignoreRaycast: true };
-    outerGroup.add(boxOutline);
-  }
+  // Permanent wireframe outline (toggled instantaneously on selection / conflict without scene rebuild)
+  const edgeColor = isSelected ? 0x38bdf8 : 0xef4444;
+  const boxOutline = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(outerL + 0.02, H - 0.04, outerW + 0.02)),
+    new THREE.LineBasicMaterial({
+      color: edgeColor,
+      transparent: true,
+      opacity: 0.94,
+    })
+  );
+  boxOutline.position.y = (H - 0.04) / 2 + 0.02;
+  boxOutline.visible = isSelected || hasCritical || hasWarning;
+  boxOutline.userData = { ignoreRaycast: true, isZoneOutline: true };
+  outerGroup.add(boxOutline);
 
   // Smart aisle-facing room rotation (local -Z = back bulkhead, local +Z = open cutaway front)
   const facingDeg = computeSmartCompartmentFacingDeg(zone, options?.moduleSpec);
@@ -3786,102 +4608,156 @@ export function buildDetailedZoneDiorama(
       : 0;
   outerGroup.add(group);
 
-  // Clean open-front metallic structural framing (zero boxy front walls obscuring the rooms)
-  const brushedSteel = new THREE.MeshPhysicalMaterial({
-    color: 0xb6c2cf,
-    roughness: 0.24,
-    metalness: 0.92,
-    anisotropy: 0.55,
+  // Bright, fast MeshStandardMaterial interior components (zero WebGL physical shader stall)
+  const brushedSteel = new THREE.MeshStandardMaterial({
+    map: textures.brushedMetalTex,
+    normalMap: textures.brushedMetalNormalTex,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    color: 0xd8e4f2,
+    roughness: 0.64,
+    metalness: 0.22,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
-  const darkAlloy = new THREE.MeshPhysicalMaterial({
-    color: 0x263140,
-    roughness: 0.3,
-    metalness: 0.86,
+  const darkAlloy = new THREE.MeshStandardMaterial({
+    map: textures.darkAlloyTex,
+    color: 0x5c728c,
+    roughness: 0.72,
+    metalness: 0.2,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
-  const brassCageMat = new THREE.MeshPhysicalMaterial({
-    color: 0xc29843,
-    roughness: 0.28,
-    metalness: 0.9,
+  const brassCageMat = new THREE.MeshStandardMaterial({
+    map: textures.brassTex,
+    color: 0xe3b85a,
+    roughness: 0.62,
+    metalness: 0.26,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
-  const shellWhite = new THREE.MeshStandardMaterial({
-    color: 0xdce3ec,
-    roughness: 0.44,
-    metalness: 0.24,
+  // Non-reflective metallic wall panels (zero reflection, brightly readable)
+  const metalWallMat = new THREE.MeshStandardMaterial({
+    map: textures.linerTex,
+    normalMap: textures.linerNormalTex,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.18,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
   const softTrim = new THREE.MeshStandardMaterial({
-    color: 0xbac5d3,
-    roughness: 0.5,
+    map: textures.brushedMetalTex,
+    color: 0xa4b5c8,
+    roughness: 0.72,
     metalness: 0.2,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
-  const glassPaneMat = new THREE.MeshPhysicalMaterial({
+  const marbleMat = new THREE.MeshStandardMaterial({
+    map: textures.marbleTex,
+    color: 0xffffff,
+    roughness: 0.45,
+    metalness: 0.04,
+    envMapIntensity: 0,
+    transparent,
+    opacity,
+  });
+  const glassPaneMat = new THREE.MeshStandardMaterial({
     color: 0xdbeafe,
-    roughness: 0.08,
-    metalness: 0.05,
-    clearcoat: 0.7,
+    roughness: 0.26,
+    metalness: 0.04,
+    envMapIntensity: 0,
     transparent: true,
-    opacity: transparent ? 0.14 : 0.34,
+    opacity: 0.34,
     depthWrite: false,
   });
   const cyanScreen = new THREE.MeshStandardMaterial({
     map: textures.workScreenTex,
-    emissive: 0x1d4ed8,
-    emissiveIntensity: dimHealthy && !isSelected ? 0.12 : 0.45,
-    roughness: 0.18,
-    metalness: 0.2,
+    emissive: 0x2563eb,
+    emissiveIntensity: 0.52,
+    roughness: 0.28,
+    metalness: 0.08,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
   const ecgScreen = new THREE.MeshStandardMaterial({
     map: textures.ecgScreenTex,
     emissive: 0x059669,
-    emissiveIntensity: dimHealthy && !isSelected ? 0.12 : 0.48,
-    roughness: 0.18,
-    metalness: 0.2,
+    emissiveIntensity: 0.54,
+    roughness: 0.28,
+    metalness: 0.08,
+    envMapIntensity: 0,
+    transparent,
+    opacity,
+  });
+  const exerciseScreen = new THREE.MeshStandardMaterial({
+    map: textures.exerciseScreenTex,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.48,
+    roughness: 0.28,
+    metalness: 0.08,
+    envMapIntensity: 0,
+    transparent,
+    opacity,
+  });
+  const eclssScreen = new THREE.MeshStandardMaterial({
+    map: textures.eclssScreenTex,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.5,
+    roughness: 0.28,
+    metalness: 0.08,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
   const warmGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfef3c7,
     emissive: 0xf59e0b,
-    emissiveIntensity: 0.55,
-    roughness: 0.25,
-    transparent,
-    opacity,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: baseColor,
-    roughness: 0.44,
-    metalness: 0.28,
+    emissiveIntensity: 0.65,
+    roughness: 0.28,
     transparent,
     opacity,
   });
   const cushionNavy = new THREE.MeshStandardMaterial({
-    color: 0x263b59,
-    roughness: 0.74,
-    metalness: 0.04,
+    map: textures.cushionTex,
+    normalMap: textures.cushionNormalTex,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    color: 0xffffff,
+    roughness: 0.9,
+    metalness: 0.02,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
   const pillowMat = new THREE.MeshStandardMaterial({
-    color: 0xeff3f8,
-    roughness: 0.72,
+    map: textures.linenTex,
+    color: 0xffffff,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0,
+    transparent,
+    opacity,
+  });
+  const ceramicMat = new THREE.MeshStandardMaterial({
+    color: 0xe6eef6,
+    roughness: 0.46,
+    metalness: 0.04,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
   const bathTileMat = new THREE.MeshStandardMaterial({
     map: textures.bathTileTex,
-    roughness: 0.28,
-    metalness: 0.18,
+    roughness: 0.46,
+    metalness: 0.06,
+    envMapIntensity: 0,
     transparent,
     opacity,
   });
@@ -3889,19 +4765,20 @@ export function buildDetailedZoneDiorama(
   const innerL = Math.max(0.5, L - 0.04);
   const innerW = Math.max(0.5, W - 0.04);
 
-  // Subtle brushed metal floor perimeter rail & slender back-corner stanchions
+  // Subtle brushed metal floor perimeter rail (clean corner termination without Z-fighting)
   const railH = 0.032;
   const backFloorRail = new THREE.Mesh(new THREE.BoxGeometry(innerL, railH, 0.036), darkAlloy);
   backFloorRail.position.set(0, railH / 2 + 0.004, -innerW / 2 + 0.02);
   group.add(backFloorRail);
 
+  const sideRailLen = Math.max(0.12, innerW - 0.044);
   for (const sx of [-innerL / 2 + 0.02, innerL / 2 - 0.02]) {
-    const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.036, railH, innerW), darkAlloy);
-    sideRail.position.set(sx, railH / 2 + 0.004, 0);
+    const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.036, railH, sideRailLen), darkAlloy);
+    sideRail.position.set(sx, railH / 2 + 0.004, 0.022);
     group.add(sideRail);
   }
 
-  // Helper: brass/gold protective tubular equipment cage matching reference image
+  // Helper: brass/gold protective tubular equipment cage
   const addBrassCage = (cw: number, ch: number, cd: number, cx = 0, cz = 0) => {
     const barR = 0.018;
     for (const px of [-cw / 2, cw / 2]) {
@@ -3927,19 +4804,19 @@ export function buildDetailedZoneDiorama(
     }
   };
 
-  // Back bulkhead acoustic panel strip for grounded compartments
+  // Non-reflective metallic back bulkhead panel strip for grounded compartments
   const addRearBulkhead = (panelH: number) => {
     const rearWall = new THREE.Mesh(
-      new THREE.BoxGeometry(innerL - 0.06, panelH, 0.045),
-      shellWhite
+      new THREE.BoxGeometry(Math.max(0.2, innerL - 0.08), panelH, 0.045),
+      metalWallMat
     );
-    rearWall.position.set(0, panelH / 2 + 0.01, -innerW / 2 + 0.03);
+    rearWall.position.set(0, panelH / 2 + 0.01, -innerW / 2 + 0.068);
     group.add(rearWall);
     const rearTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(innerL - 0.04, 0.035, 0.06),
+      new THREE.BoxGeometry(Math.max(0.22, innerL - 0.06), 0.035, 0.06),
       brushedSteel
     );
-    rearTrim.position.set(0, panelH + 0.025, -innerW / 2 + 0.03);
+    rearTrim.position.set(0, panelH + 0.03, -innerW / 2 + 0.068);
     group.add(rearTrim);
   };
 
@@ -3961,103 +4838,125 @@ export function buildDetailedZoneDiorama(
       spanZ: number,
       pillowAxis: 'x' | 'z'
     ) => {
-      const baseShell = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.12, spanZ), brushedSteel);
+      // Base & roof plinth slabs overhang the inset walls cleanly with vertical gap (zero Z-fighting corners)
+      const baseH = 0.1;
+      const roofH = 0.06;
+      const baseShell = new THREE.Mesh(new THREE.BoxGeometry(spanX, baseH, spanZ), brushedSteel);
       baseShell.position.set(cx, py - 0.3, cz);
       group.add(baseShell);
 
-      const roofShell = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.07, spanZ), shellWhite);
+      const roofShell = new THREE.Mesh(new THREE.BoxGeometry(spanX, roofH, spanZ), metalWallMat);
       roofShell.position.set(cx, py + 0.35, cz);
       group.add(roofShell);
 
-      if (pillowAxis === 'x') {
-        const backPanel = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.65, 0.06), shellWhite);
-        backPanel.position.set(cx, py + 0.02, cz - spanZ / 2 + 0.03);
-        group.add(backPanel);
+      const wallInset = 0.014;
+      const wallThick = 0.054;
+      const wallH = 0.566;
+      const wallY = py + 0.035;
+      const innerSpanX = Math.max(0.24, spanX - wallInset * 2);
+      const sideDepth = Math.max(0.2, spanZ - wallInset * 2 - wallThick - 0.004);
+      const backZ = cz - spanZ / 2 + wallInset + wallThick / 2;
+      const sideZ = cz + (wallThick + 0.004) / 2;
 
-        for (const endX of [-1, 1]) {
-          const endWall = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.65, spanZ), brushedSteel);
-          endWall.position.set(cx + endX * ((spanX - 0.06) / 2), py + 0.02, cz);
-          group.add(endWall);
-        }
+      const backPanel = new THREE.Mesh(
+        new THREE.BoxGeometry(innerSpanX, wallH, wallThick),
+        metalWallMat
+      );
+      backPanel.position.set(cx, wallY, backZ);
+      group.add(backPanel);
 
-        const mattress = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.4, spanX - 0.16), 0.13, Math.max(0.35, spanZ - 0.12)),
-          cushionNavy
+      for (const endX of [-1, 1]) {
+        const sideWall = new THREE.Mesh(
+          new THREE.BoxGeometry(wallThick, wallH, sideDepth),
+          brushedSteel
         );
-        mattress.position.set(cx, py - 0.16, cz + 0.02);
+        sideWall.position.set(
+          cx + endX * (spanX / 2 - wallInset - wallThick / 2),
+          wallY,
+          sideZ
+        );
+        group.add(sideWall);
+      }
+
+      const cavW = Math.max(0.26, innerSpanX - wallThick * 2 - 0.016);
+      const cavD = Math.max(0.26, sideDepth - 0.02);
+      const cavZ = sideZ + 0.006;
+
+      if (pillowAxis === 'x') {
+        const mattress = new THREE.Mesh(new THREE.BoxGeometry(cavW, 0.125, cavD), cushionNavy);
+        mattress.position.set(cx, py - 0.185, cavZ);
         group.add(mattress);
 
-        // Folded white top sheet
         const blanket = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.3, spanX - 0.42), 0.04, Math.max(0.32, spanZ - 0.14)),
+          new THREE.BoxGeometry(Math.max(0.2, cavW - 0.36), 0.042, Math.max(0.22, cavD - 0.03)),
           pillowMat
         );
-        blanket.position.set(cx + 0.08, py - 0.08, cz + 0.02);
+        blanket.position.set(cx + 0.14, py - 0.098, cavZ);
         group.add(blanket);
 
         const pillow = new THREE.Mesh(
-          new THREE.BoxGeometry(0.32, 0.09, Math.max(0.24, spanZ * 0.6)),
+          new THREE.BoxGeometry(Math.min(0.3, cavW * 0.24), 0.086, Math.max(0.22, cavD * 0.64)),
           pillowMat
         );
-        pillow.position.set(cx - Math.max(0.2, spanX - 0.34) * 0.32, py - 0.05, cz + 0.02);
+        pillow.position.set(cx - cavW * 0.34, py - 0.076, cavZ);
         group.add(pillow);
 
-        const sconce = new THREE.Mesh(new THREE.BoxGeometry(spanX * 0.42, 0.035, 0.05), warmGlowMat);
-        sconce.position.set(cx, py + 0.28, cz - spanZ * 0.28);
+        const sconce = new THREE.Mesh(new THREE.BoxGeometry(cavW * 0.42, 0.032, 0.045), warmGlowMat);
+        sconce.position.set(cx, py + 0.282, backZ + wallThick / 2 + 0.028);
         group.add(sconce);
 
         if (envType === 'orbit') {
-          const restraint = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.04, spanZ * 0.78), darkAlloy);
-          restraint.position.set(cx + 0.08, py - 0.05, cz + 0.02);
+          const restraint = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 0.022, Math.max(0.2, cavD * 0.78)),
+            darkAlloy
+          );
+          restraint.position.set(cx + 0.14, py - 0.062, cavZ);
           group.add(restraint);
         }
       } else {
-        for (const endX of [-1, 1]) {
-          const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.65, spanZ), brushedSteel);
-          sideWall.position.set(cx + endX * ((spanX - 0.06) / 2), py + 0.02, cz);
-          group.add(sideWall);
-        }
-        const headPanel = new THREE.Mesh(new THREE.BoxGeometry(spanX - 0.06, 0.65, 0.06), shellWhite);
-        headPanel.position.set(cx, py + 0.02, cz - spanZ / 2 + 0.03);
-        group.add(headPanel);
-
-        const mattress = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.35, spanX - 0.12), 0.13, Math.max(0.4, spanZ - 0.16)),
-          cushionNavy
-        );
-        mattress.position.set(cx, py - 0.16, cz + 0.02);
+        const mattress = new THREE.Mesh(new THREE.BoxGeometry(cavW, 0.125, cavD), cushionNavy);
+        mattress.position.set(cx, py - 0.185, cavZ);
         group.add(mattress);
 
         const blanket = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.32, spanX - 0.14), 0.04, Math.max(0.3, spanZ - 0.42)),
+          new THREE.BoxGeometry(Math.max(0.22, cavW - 0.03), 0.042, Math.max(0.2, cavD - 0.36)),
           pillowMat
         );
-        blanket.position.set(cx, py - 0.08, cz + 0.08);
+        blanket.position.set(cx, py - 0.098, cavZ + 0.14);
         group.add(blanket);
 
         const pillow = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.max(0.24, spanX * 0.6), 0.09, 0.32),
+          new THREE.BoxGeometry(Math.max(0.22, cavW * 0.64), 0.086, Math.min(0.3, cavD * 0.24)),
           pillowMat
         );
-        pillow.position.set(cx, py - 0.05, cz - Math.max(0.2, spanZ - 0.34) * 0.32);
+        pillow.position.set(cx, py - 0.076, cavZ - cavD * 0.34);
         group.add(pillow);
 
-        const sconce = new THREE.Mesh(new THREE.BoxGeometry(spanX * 0.42, 0.035, 0.05), warmGlowMat);
-        sconce.position.set(cx, py + 0.28, cz - spanZ * 0.32);
+        const sconce = new THREE.Mesh(new THREE.BoxGeometry(cavW * 0.42, 0.032, 0.045), warmGlowMat);
+        sconce.position.set(cx, py + 0.282, backZ + wallThick / 2 + 0.028);
         group.add(sconce);
+
+        if (envType === 'orbit') {
+          const restraint = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.max(0.2, cavW * 0.78), 0.022, 0.1),
+            darkAlloy
+          );
+          restraint.position.set(cx, py - 0.062, cavZ + 0.14);
+          group.add(restraint);
+        }
       }
     };
 
     const addLadder = (lx: number, lz: number) => {
       for (const railX of [-0.13, 0.13]) {
-        const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.65, 8), brushedSteel);
-        rail.position.set(lx + railX, 0.88, lz);
+        const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.62, 8), brushedSteel);
+        rail.position.set(lx + railX, 0.85, lz);
         group.add(rail);
       }
       for (let r = 0; r < 4; r++) {
-        const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.28, 8), brushedSteel);
+        const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.26, 8), brushedSteel);
         rung.rotation.z = Math.PI / 2;
-        rung.position.set(lx, 0.35 + r * 0.36, lz);
+        rung.position.set(lx, 0.34 + r * 0.36, lz);
         group.add(rung);
       }
     };
@@ -4072,7 +4971,7 @@ export function buildDetailedZoneDiorama(
         const cellW = availL / grid.cols;
         const cellD = availW / grid.rows;
         const spanX = Math.min(1.9, cellW - 0.08);
-        const spanZ = Math.min(0.95, cellD - 0.1);
+        const spanZ = Math.min(0.92, cellD - (grid.levels === 2 ? 0.13 : 0.1));
         for (let r = 0; r < grid.rows; r++) {
           const cz = -availW / 2 + cellD / 2 + r * cellD;
           for (let c = 0; c < grid.cols; c++) {
@@ -4082,7 +4981,7 @@ export function buildDetailedZoneDiorama(
               addBunkPod(cx, py, cz, spanX, spanZ, 'x');
             }
             if (grid.levels === 2) {
-              addLadder(cx, Math.min(W / 2 - 0.08, cz + spanZ / 2 + 0.05));
+              addLadder(cx, Math.min(W / 2 - 0.055, cz + spanZ / 2 + 0.042));
             }
           }
         }
@@ -4090,7 +4989,7 @@ export function buildDetailedZoneDiorama(
         const cellW = availL / grid.cols;
         const cellD = availW / grid.rows;
         const spanX = Math.min(1.08, cellW - 0.08);
-        const spanZ = Math.min(1.78, cellD - 0.1);
+        const spanZ = Math.min(1.74, cellD - (grid.levels === 2 ? 0.13 : 0.1));
         for (let r = 0; r < grid.rows; r++) {
           const cz = -availW / 2 + cellD / 2 + r * cellD;
           for (let c = 0; c < grid.cols; c++) {
@@ -4100,7 +4999,7 @@ export function buildDetailedZoneDiorama(
               addBunkPod(cx, py, cz, spanX, spanZ, 'z');
             }
             if (grid.levels === 2) {
-              addLadder(cx, Math.min(W / 2 - 0.08, cz + spanZ / 2 + 0.05));
+              addLadder(cx, Math.min(W / 2 - 0.055, cz + spanZ / 2 + 0.042));
             }
           }
         }
@@ -4108,7 +5007,7 @@ export function buildDetailedZoneDiorama(
         const cellW = availL / grid.rows;
         const cellD = availW / grid.cols;
         const spanX = Math.min(1.78, cellW - 0.1);
-        const spanZ = Math.min(1.08, cellD - 0.08);
+        const spanZ = Math.min(1.04, cellD - (grid.levels === 2 ? 0.13 : 0.08));
         for (let r = 0; r < grid.rows; r++) {
           const cx = -availL / 2 + cellW / 2 + r * cellW;
           for (let c = 0; c < grid.cols; c++) {
@@ -4118,7 +5017,7 @@ export function buildDetailedZoneDiorama(
               addBunkPod(cx, py, cz, spanX, spanZ, 'x');
             }
             if (grid.levels === 2) {
-              addLadder(cx, Math.min(W / 2 - 0.08, cz + spanZ / 2 + 0.05));
+              addLadder(cx, Math.min(W / 2 - 0.055, cz + spanZ / 2 + 0.042));
             }
           }
         }
@@ -4169,7 +5068,7 @@ export function buildDetailedZoneDiorama(
       group.add(knob);
     }
 
-    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(counterL + 0.06, 0.055, 0.68), brushedSteel);
+    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(counterL + 0.06, 0.055, 0.68), marbleMat);
     counterTop.position.set(counterX, 0.855, cz);
     group.add(counterTop);
 
@@ -4204,10 +5103,10 @@ export function buildDetailedZoneDiorama(
     pantryGlass.position.set(counterX + counterL * 0.2, 1.56, cz + 0.1);
     group.add(pantryGlass);
 
-    // Foreground Prep Island / Mess Table with Meal Trays & Mugs
+    // Foreground Prep Island / Marble Mess Table with Meal Trays & Mugs
     const tblL = Math.min(L * 0.62, 1.6);
     const tblZ = W * 0.24;
-    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(tblL, 0.055, 0.58), brushedSteel);
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(tblL, 0.055, 0.58), marbleMat);
     tableTop.position.set(0, 0.78, tblZ);
     tableTop.castShadow = true;
     group.add(tableTop);
@@ -4219,10 +5118,10 @@ export function buildDetailedZoneDiorama(
       const tray = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.02, 0.22), softTrim);
       tray.position.set(tx, 0.82, tblZ);
       group.add(tray);
-      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.045, 0.05, 12), pillowMat);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.045, 0.05, 12), ceramicMat);
       bowl.position.set(tx - 0.06, 0.85, tblZ);
       group.add(bowl);
-      const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.055, 16), darkAlloy);
+      const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.055, 16), cushionNavy);
       seat.position.set(tx, 0.48, tblZ + 0.36);
       group.add(seat);
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.46, 10), brushedSteel);
@@ -4230,7 +5129,7 @@ export function buildDetailedZoneDiorama(
       group.add(post);
     }
   } else if (zone.type === 'hygiene') {
-    // Curved Glass Cylinder Shower (right) + Ceramic Toilet (center) + Brushed Metal Vanity Sink (left)
+    // Curved Glass Cylinder Shower (right) + Ceramic Toilet (center) + Marble-Top Vanity Sink (left)
     const stallH = Math.min(H - 0.2, 1.92);
     const showerR = Math.min(L * 0.22, W * 0.32, 0.46);
     const showerX = L * 0.27;
@@ -4266,7 +5165,7 @@ export function buildDetailedZoneDiorama(
     // Compact Vacuum Toilet Module
     const toiletX = -L * 0.04;
     const toiletZ = -W * 0.14;
-    const toiletBase = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.4, 16), pillowMat);
+    const toiletBase = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.4, 16), ceramicMat);
     toiletBase.position.set(toiletX, 0.21, toiletZ);
     group.add(toiletBase);
     const toiletSeat = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 10, 20), softTrim);
@@ -4277,17 +5176,20 @@ export function buildDetailedZoneDiorama(
     cistern.position.set(toiletX, 0.6, toiletZ - 0.17);
     group.add(cistern);
 
-    // Metallic Vanity Sink + Lit Mirror Cabinet
+    // Metallic Vanity Sink with Veined Marble Slab + Lit Mirror Cabinet
     const vanX = -L * 0.3;
     const vanZ = -W * 0.14;
-    const vanity = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.78, 0.44), brushedSteel);
-    vanity.position.set(vanX, 0.4, vanZ);
+    const vanity = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.74, 0.44), brushedSteel);
+    vanity.position.set(vanX, 0.38, vanZ);
     group.add(vanity);
-    const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.1, 18), pillowMat);
-    basin.position.set(vanX, 0.83, vanZ);
+    const vanityMarble = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.05, 0.48), marbleMat);
+    vanityMarble.position.set(vanX, 0.775, vanZ);
+    group.add(vanityMarble);
+    const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.09, 18), ceramicMat);
+    basin.position.set(vanX, 0.84, vanZ);
     group.add(basin);
     const tap = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.15, 10), brushedSteel);
-    tap.position.set(vanX, 0.92, vanZ - 0.13);
+    tap.position.set(vanX, 0.94, vanZ - 0.13);
     group.add(tap);
     const mirrorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.54, 0.03), darkAlloy);
     mirrorFrame.position.set(vanX, 1.32, vanZ - 0.2);
@@ -4352,11 +5254,11 @@ export function buildDetailedZoneDiorama(
       group.add(kb);
 
       const cz = deskZ + deskDepth / 2 + 0.34;
-      const seatBase = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.055, 16), darkAlloy);
+      const seatBase = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.055, 16), cushionNavy);
       seatBase.position.set(sx, 0.46, cz);
       group.add(seatBase);
 
-      const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.36, 0.055), darkAlloy);
+      const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.36, 0.055), cushionNavy);
       chairBack.position.set(sx, 0.7, cz + 0.17);
       chairBack.rotation.x = -0.14;
       group.add(chairBack);
@@ -4384,9 +5286,17 @@ export function buildDetailedZoneDiorama(
 
     const belt = new THREE.Mesh(
       new THREE.BoxGeometry(deckLen * 0.88, 0.025, 0.6),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9, transparent, opacity })
+      new THREE.MeshStandardMaterial({
+        map: textures.treadBeltTex,
+        color: 0xffffff,
+        roughness: 0.92,
+        metalness: 0.04,
+        envMapIntensity: 0,
+        transparent,
+        opacity,
+      })
     );
-    belt.position.set(0, 0.14, exZ);
+    belt.position.set(0, 0.144, exZ);
     group.add(belt);
 
     const frontX = -deckLen * 0.42;
@@ -4406,14 +5316,14 @@ export function buildDetailedZoneDiorama(
     consoleHousing.position.set(frontX + 0.14, 1.14, exZ);
     consoleHousing.rotation.z = -0.42;
     group.add(consoleHousing);
-    const consoleScr = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.22, 0.4), cyanScreen);
+    const consoleScr = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.22, 0.4), exerciseScreen);
     consoleScr.position.set(frontX + 0.19, 1.15, exZ);
     consoleScr.rotation.z = -0.42;
     group.add(consoleScr);
   } else if (zone.type === 'medical') {
     addRearBulkhead(Math.min(H - 0.25, 1.82));
 
-    // Stainless Medical Exam Bed with Padded Navy Cushion & Folded White Drape
+    // Stainless Medical Exam Bed with Quilted Navy Cushion & Linen Drape
     const bedL = Math.min(L * 0.72, 1.88);
     const base = new THREE.Mesh(new THREE.BoxGeometry(bedL, 0.42, 0.8), brushedSteel);
     base.position.set(0, 0.3, 0.12);
@@ -4421,15 +5331,15 @@ export function buildDetailedZoneDiorama(
     group.add(base);
 
     const mattress = new THREE.Mesh(new THREE.BoxGeometry(bedL - 0.06, 0.12, 0.74), cushionNavy);
-    mattress.position.set(0, 0.57, 0.12);
+    mattress.position.set(0, 0.575, 0.12);
     group.add(mattress);
 
-    const blanket = new THREE.Mesh(new THREE.BoxGeometry(bedL * 0.58, 0.04, 0.72), pillowMat);
-    blanket.position.set(bedL * 0.14, 0.65, 0.12);
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(bedL * 0.54, 0.04, 0.72), pillowMat);
+    blanket.position.set(bedL * 0.16, 0.658, 0.12);
     group.add(blanket);
 
-    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.54), pillowMat);
-    pillow.position.set(-bedL * 0.34, 0.66, 0.12);
+    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.54), pillowMat);
+    pillow.position.set(-bedL * 0.32, 0.678, 0.12);
     group.add(pillow);
 
     for (const rz of [-0.4, 0.4]) {
@@ -4439,23 +5349,23 @@ export function buildDetailedZoneDiorama(
       group.add(rail);
     }
 
-    // Stainless Medical Supply Cabinets + Clinical Diagnostic & ECG Monitors (zero cartoon wall signs)
+    // Stainless Medical Supply Cabinets + Clinical Diagnostic & ECG Monitors
     const cab = new THREE.Mesh(new THREE.BoxGeometry(L * 0.82, 0.72, 0.34), brushedSteel);
-    cab.position.set(0, 0.37, -innerW / 2 + 0.22);
+    cab.position.set(0, 0.37, -innerW / 2 + 0.26);
     group.add(cab);
 
     const diagMonitor = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.38, 0.05), darkAlloy);
-    diagMonitor.position.set(-L * 0.2, 1.24, -innerW / 2 + 0.08);
+    diagMonitor.position.set(-L * 0.2, 1.24, -innerW / 2 + 0.12);
     group.add(diagMonitor);
     const diagPanel = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.32, 0.015), cyanScreen);
-    diagPanel.position.set(-L * 0.2, 1.24, -innerW / 2 + 0.11);
+    diagPanel.position.set(-L * 0.2, 1.24, -innerW / 2 + 0.15);
     group.add(diagPanel);
 
     const ecgHousing = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.38, 0.05), darkAlloy);
-    ecgHousing.position.set(L * 0.2, 1.24, -innerW / 2 + 0.08);
+    ecgHousing.position.set(L * 0.2, 1.24, -innerW / 2 + 0.12);
     group.add(ecgHousing);
     const ecgPanel = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.32, 0.015), ecgScreen);
-    ecgPanel.position.set(L * 0.2, 1.24, -innerW / 2 + 0.11);
+    ecgPanel.position.set(L * 0.2, 1.24, -innerW / 2 + 0.15);
     group.add(ecgPanel);
 
     // Overhead Articulated Surgical Exam Lamp
@@ -4466,14 +5376,14 @@ export function buildDetailedZoneDiorama(
     lampHead.position.set(0, 1.32, 0.12);
     group.add(lampHead);
   } else if (zone.type === 'storage') {
-    // Iconic Brass/Gold Tubular Cargo Cage with Strapped Expedition Cargo Bags (matches reference)
+    // Brass/Gold Tubular Cargo Cage with Ripstop Nylon Expedition Cargo Bags
     const cageL = Math.max(0.85, L - 0.14);
     const cageW = Math.max(0.7, W - 0.14);
     const cageH = Math.min(H - 0.35, 1.18);
     addBrassCage(cageL, cageH, cageW, 0, 0);
 
     const cols = Math.max(2, Math.min(3, Math.floor(cageL / 0.56)));
-    const bagColors = [0x2c4e75, 0x3b4859, 0x8d99a8, 0x1e3a5f, 0x64748b];
+    const bagColors = [0x3b638f, 0x4b5c70, 0x8d99a8, 0x2c4b75, 0x6b7c93];
     const colSpan = (cageL - 0.16) / cols;
 
     for (let i = 0; i < cols; i++) {
@@ -4483,9 +5393,11 @@ export function buildDetailedZoneDiorama(
         const bag = new THREE.Mesh(
           new THREE.BoxGeometry(colSpan * 0.84, 0.36, Math.min(cageW * 0.78, 0.76)),
           new THREE.MeshStandardMaterial({
+            map: textures.cargoBagTex,
             color: bagColors[(i + tier) % bagColors.length],
-            roughness: 0.62,
-            metalness: 0.08,
+            roughness: 0.86,
+            metalness: 0.04,
+            envMapIntensity: 0.02,
             transparent,
             opacity,
           })
@@ -4503,19 +5415,23 @@ export function buildDetailedZoneDiorama(
       }
     }
   } else if (zone.type === 'life_support') {
-    // Brass Safety Frame + Dual Pressurized O2/N2 Steel Tanks + ECLSS Manifold & Valves
+    // Brass Safety Frame + Dual Pressurized Brushed Steel Tanks + ECLSS Manifold & Telemetry Gauge
     const cageL = Math.max(0.75, L - 0.14);
     const cageW = Math.max(0.7, W - 0.14);
     const cageH = Math.min(H - 0.38, 1.15);
     addBrassCage(cageL, cageH, cageW, 0, 0);
 
     const tankH = Math.min(H - 0.42, 1.35);
-    const tankColors = [0x94a3b8, 0x60a5fa];
+    const tankColors = [0xaab7c7, 0x67a5e8];
     for (const [idx, tx] of [-cageL * 0.24, cageL * 0.12].entries()) {
-      const tankMat = new THREE.MeshPhysicalMaterial({
+      const tankMat = new THREE.MeshStandardMaterial({
+        map: textures.brushedMetalTex,
+        normalMap: textures.brushedMetalNormalTex,
+        normalScale: new THREE.Vector2(0.5, 0.5),
         color: tankColors[idx],
-        roughness: 0.24,
-        metalness: 0.86,
+        roughness: 0.62,
+        metalness: 0.24,
+        envMapIntensity: 0,
         transparent,
         opacity,
       });
@@ -4539,11 +5455,11 @@ export function buildDetailedZoneDiorama(
     const scrubberBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, Math.min(1.18, H - 0.45), 0.42), darkAlloy);
     scrubberBox.position.set(cageL * 0.32, 0.6, 0);
     group.add(scrubberBox);
-    const gauge = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.03), cyanScreen);
+    const gauge = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.03), eclssScreen);
     gauge.position.set(cageL * 0.32, 0.94, 0.22);
     group.add(gauge);
   } else if (zone.type === 'power') {
-    // Brass Safety Frame + Gunmetal Li-Ion Battery & Copper Busbar PDU Rack
+    // Brass Safety Frame + Gunmetal Li-Ion Battery Blades & Copper Busbar PDU Rack
     const cageL = Math.max(0.75, L - 0.14);
     const cageW = Math.max(0.7, W - 0.14);
     const cageH = Math.min(H - 0.38, 1.15);
@@ -4555,10 +5471,20 @@ export function buildDetailedZoneDiorama(
     rack.castShadow = true;
     group.add(rack);
 
+    const bladeFaceMat = new THREE.MeshStandardMaterial({
+      map: textures.batteryBladeTex,
+      color: 0xffffff,
+      roughness: 0.66,
+      metalness: 0.44,
+      envMapIntensity: 0.05,
+      transparent,
+      opacity,
+    });
+
     for (let i = 0; i < 4; i++) {
       const blade = new THREE.Mesh(
         new THREE.BoxGeometry(cageL * 0.64, 0.18, cageW * 0.66),
-        i % 2 === 0 ? brushedSteel : darkAlloy
+        i % 2 === 0 ? bladeFaceMat : brushedSteel
       );
       blade.position.y = 0.26 + i * (rackH * 0.22);
       group.add(blade);
@@ -4568,17 +5494,18 @@ export function buildDetailedZoneDiorama(
     busBar.position.set(-cageL * 0.22, rackH * 0.48, 0);
     group.add(busBar);
   } else if (zone.type === 'radiation_shelter') {
-    // Brass Perimeter Cage + Thick Quilted Polyethylene Radiation Storm Shield Blocks (matches bottom-right reference)
+    // Brass Perimeter Cage + Dark Quilted Boron-Polyethylene Radiation Storm Shield Blocks (zero white)
     const cageL = Math.max(0.85, L - 0.14);
     const cageW = Math.max(0.75, W - 0.14);
     const cageH = Math.min(H - 0.35, 1.18);
     addBrassCage(cageL, cageH, cageW, 0, 0);
 
     const shieldMat = new THREE.MeshStandardMaterial({
-      color: 0xe6ebf2,
-      map: textures.linerTex,
-      roughness: 0.65,
-      metalness: 0.1,
+      color: 0xffffff,
+      map: textures.shieldQuiltTex,
+      roughness: 0.86,
+      metalness: 0.06,
+      envMapIntensity: 0,
       transparent,
       opacity,
     });
@@ -4590,8 +5517,8 @@ export function buildDetailedZoneDiorama(
     coreBase.castShadow = true;
     group.add(coreBase);
 
-    const upperShield = new THREE.Mesh(new THREE.BoxGeometry(coreL * 0.92, 0.48, coreW * 0.88), softTrim);
-    upperShield.position.y = 0.82;
+    const upperShield = new THREE.Mesh(new THREE.BoxGeometry(coreL * 0.92, 0.48, coreW * 0.88), metalWallMat);
+    upperShield.position.y = 0.824;
     upperShield.castShadow = true;
     group.add(upperShield);
 
@@ -4601,7 +5528,7 @@ export function buildDetailedZoneDiorama(
       group.add(strap);
     }
   } else {
-    // Airlock & EVA Suit Lock: Heavy Machined Titanium Pressure Hatch + Handwheel + Suit Rack
+    // Airlock & EVA Suit Lock: Heavy Machined Titanium Pressure Hatch + Handwheel
     const arch = new THREE.Mesh(new THREE.BoxGeometry(L * 0.78, Math.min(H - 0.22, 1.85), W * 0.64), brushedSteel);
     arch.position.y = Math.min(H - 0.22, 1.85) / 2;
     group.add(arch);
@@ -4609,7 +5536,16 @@ export function buildDetailedZoneDiorama(
     portal.rotation.x = Math.PI / 2;
     portal.position.set(0, 0.95, W * 0.33);
     group.add(portal);
-    const hatchInner = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.16, 20), darkAlloy);
+    const hatchDoorMat = new THREE.MeshStandardMaterial({
+      map: textures.airlockDoorTex,
+      color: 0xffffff,
+      roughness: 0.64,
+      metalness: 0.48,
+      envMapIntensity: 0.05,
+      transparent,
+      opacity,
+    });
+    const hatchInner = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.16, 20), hatchDoorMat);
     hatchInner.rotation.x = Math.PI / 2;
     hatchInner.position.set(0, 0.95, W * 0.34);
     group.add(hatchInner);
@@ -4617,6 +5553,41 @@ export function buildDetailedZoneDiorama(
     lockWheel.position.set(0, 0.95, W * 0.44);
     group.add(lockWheel);
   }
+
+  // Collect unique zone materials once so conflict focus & selection toggle in <1ms without scene rebuild
+  const matMetaMap = new Map<
+    THREE.Material,
+    {
+      origOpacity: number;
+      origTransparent: boolean;
+      origDepthWrite: boolean;
+      origEmissiveIntensity: number;
+    }
+  >();
+  outerGroup.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.userData?.isZonePad) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat || !mat.visible || matMetaMap.has(mat)) continue;
+      const stdMat = mat as THREE.MeshStandardMaterial;
+      matMetaMap.set(mat, {
+        origOpacity: mat.opacity,
+        origTransparent: mat.transparent,
+        origDepthWrite: mat.depthWrite,
+        origEmissiveIntensity: typeof stdMat.emissiveIntensity === 'number' ? stdMat.emissiveIntensity : 0,
+      });
+    }
+  });
+  outerGroup.userData = {
+    zoneId: zone.id,
+    moduleId: zone.moduleId,
+    padMesh: pad,
+    padBaseHex,
+    outlineLine: boxOutline,
+    zoneMaterials: Array.from(matMetaMap.entries()).map(([mat, meta]) => ({ mat, ...meta })),
+  };
 
   return outerGroup;
 }
