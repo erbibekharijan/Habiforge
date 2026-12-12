@@ -1,9 +1,8 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
-    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
     --font-display: "Outfit", system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
@@ -16,8 +15,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0b0c10;
-    color: #f4f4f5;
+    background-color: #04060a;
+    color: #f1f5f9;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -39,49 +38,4 @@
 .tabular-nums {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-/* Custom thin 6px scrollbars */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(113, 113, 122, 0.5) rgba(24, 27, 34, 0.7);
-}
-
-*::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-*::-webkit-scrollbar-track {
-  background: rgba(24, 27, 34, 0.7);
-}
-
-*::-webkit-scrollbar-thumb {
-  background-color: rgba(113, 113, 122, 0.5);
-  border-radius: 3px;
-}
-
-*::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(245, 158, 11, 0.7);
-}
-
-@media print {
-  html,
-  body,
-  #root {
-    height: auto !important;
-    overflow: visible !important;
-    background: #ffffff !important;
-    color: #0f172a !important;
-  }
-
-  .no-print {
-    display: none !important;
-  }
-
-  .print-only-light {
-    background: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
-  }
 }
