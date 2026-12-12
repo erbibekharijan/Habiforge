@@ -60,12 +60,23 @@ export function runHabitatSimulation(
       post.connections = post.connections.filter(
         (c) => !affectedIds.has(c.fromModuleId) && !affectedIds.has(c.toModuleId)
       );
+      post.hatches.forEach((h) => {
+        if (h.connectsToModuleId && affectedIds.has(h.connectsToModuleId)) {
+          h.status = 'closed';
+          h.connectsToModuleId = undefined;
+        }
+      });
+      qualitativeNotes.push(
+        isWholeHabitat
+          ? 'All habitat modules detached; zero pressurized volume or life support remains.'
+          : `${targetMod?.name ?? 'Module'} separated cleanly; surviving bulkhead hatches sealed automatically.`
+      );
       break;
     }
 
     case 'module_fire': {
       scenarioTitle = isWholeHabitat
-        ? 'Total Satellite Fire (All Modules)'
+        ? 'Total Habitat Fire (All Modules)'
         : `Fire & Compartment Isolation (${targetMod?.name ?? 'Module'})`;
       const affectedIds = new Set(affectedModules.map((m) => m.id));
       for (const m of affectedModules) {
@@ -89,7 +100,7 @@ export function runHabitatSimulation(
       qualitativeNotes.push(
         isWholeHabitat
           ? 'Catastrophic habitat-wide fire compromises every pressurized compartment, destroying crew berths and external egress.'
-          : 'Fire isolation seals inter-module bulkhead hatches and renders all compartments inside the affected module unusable.'
+          : `Fire isolation seals inter-module bulkhead hatches and takes all ${lostZones.length} compartment(s) inside ${targetMod?.name ?? 'the module'} offline.`
       );
       break;
     }
@@ -101,8 +112,17 @@ export function runHabitatSimulation(
         post.connections.forEach((c) => {
           if (c.fromHatchId === targetHatch.id || c.toHatchId === targetHatch.id) {
             c.status = 'failed';
+            const otherHatchId =
+              c.fromHatchId === targetHatch.id ? c.toHatchId : c.fromHatchId;
+            const otherHatch = post.hatches.find((h) => h.id === otherHatchId);
+            if (otherHatch) otherHatch.status = 'closed';
           }
         });
+        qualitativeNotes.push(
+          targetHatch.kind === 'internal_hatch'
+            ? `Internal transfer hatch ${targetHatch.name} jammed closed, severing inter-module crew circulation.`
+            : `External exit ${targetHatch.name} failed sealed, removing one evacuation path.`
+        );
       }
       break;
     }
@@ -133,14 +153,26 @@ export function runHabitatSimulation(
         post.mission.environment === 'mars'
           ? 'MOXIE / Sabatier & ECLSS Oxygen Loop Failure'
           : 'Oxygen / Atmosphere Supply Failure';
+      post.activeHazards = { ...post.activeHazards, oxygenLoopFailed: true };
       const lsZones = post.zones.filter((z) => z.type === 'life_support');
       if (lsZones.length > 0) {
-        lsZones[0].supportedCrewRating = 0;
-        lostZones.push({
-          id: lsZones[0].id,
-          name: `${lsZones[0].name} (failed)`,
-          type: lsZones[0].type,
-        });
+        const failedList = isWholeHabitat
+          ? lsZones
+          : [(targetMod && lsZones.find((z) => z.moduleId === targetMod.id)) ?? lsZones[0]];
+        for (const failedLs of failedList) {
+          failedLs.supportedCrewRating = 0;
+          lostZones.push({
+            id: failedLs.id,
+            name: `${failedLs.name} (failed)`,
+            type: failedLs.type,
+          });
+        }
+        const remainingLs = lsZones.filter((z) => !failedList.some((f) => f.id === z.id));
+        if (remainingLs.length > 0) {
+          qualitativeNotes.push(
+            `Backup ECLSS unit (${remainingLs[0].name}) remains online for partial atmosphere scrubbing.`
+          );
+        }
       }
       if (
         post.mission.oxygenReserveKg !== undefined &&
@@ -168,14 +200,20 @@ export function runHabitatSimulation(
           : post.mission.environment === 'mars'
           ? 'Global Martian Dust Storm Solar Drop'
           : 'Orbital Solar Wing & Power Bus Failure';
+      post.activeHazards = { ...post.activeHazards, powerBusFailed: true };
       const powerZones = post.zones.filter((z) => z.type === 'power');
       if (powerZones.length > 0) {
-        powerZones[0].powerOutputKw = 0;
-        lostZones.push({
-          id: powerZones[0].id,
-          name: `${powerZones[0].name} (offline)`,
-          type: powerZones[0].type,
-        });
+        const failedList = isWholeHabitat
+          ? powerZones
+          : [(targetMod && powerZones.find((z) => z.moduleId === targetMod.id)) ?? powerZones[0]];
+        for (const failedPower of failedList) {
+          failedPower.powerOutputKw = 0;
+          lostZones.push({
+            id: failedPower.id,
+            name: `${failedPower.name} (offline)`,
+            type: failedPower.type,
+          });
+        }
       }
       if (
         post.mission.batteryReserveKwh !== undefined &&
@@ -184,7 +222,7 @@ export function runHabitatSimulation(
       ) {
         const hours = post.mission.batteryReserveKwh / post.mission.powerLoadKw;
         qualitativeNotes.push(
-          `Battery bank (${post.mission.batteryReserveKwh} kWh / ${post.mission.powerLoadKw} kW load) yields ~${hours.toFixed(1)} hours reserve.`
+          `Battery bank (${post.mission.batteryReserveKwh} kWh / ${post.mission.powerLoadKw} kW load) yields ~${hours.toFixed(1)} hours reserve before deep-discharge.`
         );
       } else {
         qualitativeNotes.push(
@@ -200,6 +238,11 @@ export function runHabitatSimulation(
 
     case 'water_failure': {
       scenarioTitle = 'Water Recycling / Leak Failure';
+      post.activeHazards = {
+        ...post.activeHazards,
+        waterLoopFailed: true,
+        waterLoopEfficiency: 0,
+      };
       if (
         post.mission.waterReserveLiters !== undefined &&
         post.mission.waterConsumptionLitersPerCrewDay !== undefined &&
@@ -209,7 +252,7 @@ export function runHabitatSimulation(
           post.mission.waterReserveLiters /
           (post.mission.crewSize * post.mission.waterConsumptionLitersPerCrewDay);
         qualitativeNotes.push(
-          `Configured potable reserve (${post.mission.waterReserveLiters} L) covers ~${days.toFixed(1)} days without recycling.`
+          `Open-loop potable reserve (${post.mission.waterReserveLiters} L) covers ~${days.toFixed(1)} days without closed-loop recycling (target ${post.mission.durationDays}d).`
         );
       } else {
         uncalculableMetrics.push(
@@ -226,14 +269,30 @@ export function runHabitatSimulation(
           : post.mission.environment === 'moon'
           ? 'Lunar Surface Solar Flare Storm'
           : 'Martian Surface GCR / Solar Particle Event';
-      const shelters = post.zones.filter((z) => z.type === 'radiation_shelter');
+      post.activeHazards = {
+        ...post.activeHazards,
+        radiationStormActive: true,
+        stormSeverity: 'severe',
+      };
+      const shelters = post.zones.filter((z) => {
+        const m = post.modules.find((mod) => mod.id === z.moduleId);
+        return z.type === 'radiation_shelter' && m && !m.damaged && !m.isolated;
+      });
+      const shelterCap = shelters.reduce(
+        (sum, s) => sum + Math.max(1, Math.floor((s.length * s.width) / 0.65)),
+        0
+      );
       if (shelters.length === 0) {
         criticalConsequences.push(
           `No designated Radiation Shelter exists for ${post.mission.environment.toUpperCase()} storm protection.`
         );
+      } else if (shelterCap < post.mission.crewSize) {
+        criticalConsequences.push(
+          `Radiation Shelter capacity (${shelterCap} crew) is below crew size (${post.mission.crewSize}); ${post.mission.crewSize - shelterCap} crew exposed during peak SPE flux.`
+        );
       } else {
         qualitativeNotes.push(
-          `Designated shelter (${shelters[0].name}) is present and reachable for crew storm refuge.`
+          `Designated shelter (${shelters[0].name}) accommodates ${shelterCap}/${post.mission.crewSize} crew during the solar storm.`
         );
       }
       break;
@@ -274,18 +333,29 @@ export function runHabitatSimulation(
     }
 
     case 'crew_mission_increase': {
-      const extraCrew = config.extraCrew ?? 2;
-      const extraDays = config.extraDays ?? 90;
-      scenarioTitle = `Crew / Duration Surge (+${extraCrew} crew, +${extraDays} days)`;
-      post.mission.crewSize += extraCrew;
+      const oldCrew = Math.max(1, post.mission.crewSize);
+      const extraCrew = Math.max(1, config.extraCrew ?? Math.max(2, Math.ceil(oldCrew * 0.5)));
+      const extraDays = Math.max(10, config.extraDays ?? 90);
+      const newCrew = oldCrew + extraCrew;
+      scenarioTitle = `Crew / Duration Surge (+${extraCrew} crew → ${newCrew}, +${extraDays} days)`;
+      post.mission.crewSize = newCrew;
       post.mission.durationDays += extraDays;
+      if (post.mission.powerLoadKw !== undefined) {
+        post.mission.powerLoadKw = Number(
+          (post.mission.powerLoadKw * (newCrew / oldCrew)).toFixed(1)
+        );
+      }
+      qualitativeNotes.push(
+        `Crew rotation overlap increases total demand from ${oldCrew} to ${newCrew} crew (+${extraDays} days), straining sleep berths, ECLSS, electrical load, O₂, and potable water reserves.`
+      );
       break;
     }
 
     case 'multi_failure': {
       scenarioTitle = isWholeHabitat ? 'Total Habitat Multi-Failure Cascade' : 'Multi-Failure Cascade';
-      const events = config.cascadeEvents ?? ['fire', 'hatch_fail'];
+      const events = config.cascadeEvents ?? ['fire', 'hatch_fail', 'power_loss'];
       const affectedIds = new Set(affectedModules.map((m) => m.id));
+      const seenLostZones = new Set<string>();
       if (events.includes('fire')) {
         for (const m of affectedModules) {
           m.isolated = true;
@@ -294,12 +364,30 @@ export function runHabitatSimulation(
         }
         post.zones
           .filter((z) => affectedIds.has(z.moduleId))
-          .forEach((z) => lostZones.push({ id: z.id, name: z.name, type: z.type }));
+          .forEach((z) => {
+            if (!seenLostZones.has(z.id)) {
+              seenLostZones.add(z.id);
+              lostZones.push({ id: z.id, name: z.name, type: z.type });
+            }
+          });
         post.hatches.forEach((h) => {
           if (affectedIds.has(h.moduleId)) h.status = 'failed';
         });
+        post.connections.forEach((c) => {
+          if (affectedIds.has(c.fromModuleId) || affectedIds.has(c.toModuleId)) {
+            c.status = 'closed';
+          }
+        });
       }
       if (events.includes('detach')) {
+        post.zones
+          .filter((z) => affectedIds.has(z.moduleId))
+          .forEach((z) => {
+            if (!seenLostZones.has(z.id)) {
+              seenLostZones.add(z.id);
+              lostZones.push({ id: z.id, name: z.name, type: z.type });
+            }
+          });
         post.modules = post.modules.filter((m) => !affectedIds.has(m.id));
         post.zones = post.zones.filter((z) => !affectedIds.has(z.moduleId));
         post.hatches = post.hatches.filter((h) => !affectedIds.has(h.moduleId));
@@ -316,6 +404,7 @@ export function runHabitatSimulation(
         });
       }
       if (events.includes('power_loss')) {
+        post.activeHazards = { ...post.activeHazards, powerBusFailed: true };
         post.zones
           .filter((z) => z.type === 'power')
           .forEach((z) => {
@@ -328,10 +417,13 @@ export function runHabitatSimulation(
 
   const postEventScore = evaluateHabitatDesign(post);
 
-  // Compute disconnected modules & true surviving backups (never count damaged/isolated modules!)
+  // Compute disconnected active modules & true surviving backups (never count damaged/isolated modules!)
   const disconnectedModules = post.modules
-    .filter((m) =>
-      postEventScore.routeResults.some((r) => r.moduleId === m.id && !r.isReachable)
+    .filter(
+      (m) =>
+        !m.damaged &&
+        !m.isolated &&
+        postEventScore.routeResults.some((r) => r.moduleId === m.id && !r.isReachable)
     )
     .map((m) => m.name);
 
@@ -368,7 +460,15 @@ export function runHabitatSimulation(
   }
   if (disconnectedModules.length > 0) {
     criticalConsequences.push(
-      `Isolated modules with no reachable exit: ${disconnectedModules.join(', ')}.`
+      `Isolated active modules with no reachable exit: ${disconnectedModules.join(', ')}.`
+    );
+  }
+  const hasPartitionedMods = postEventScore.issues.some(
+    (i) => i.id === 'issue-egress-partitioned'
+  );
+  if (hasPartitionedMods) {
+    criticalConsequences.push(
+      'Internal transfer passage severed — crew cannot circulate between modules without external EVA.'
     );
   }
   if (lostZones.length > 0) {
@@ -384,7 +484,6 @@ export function runHabitatSimulation(
     baseline.modules.length >= 2 &&
     (config.scenario === 'module_detachment' || config.scenario === 'module_fire' || config.scenario === 'hull_breach')
   ) {
-    // Option 1: Rebalance baseline so sleep & medical survive in surviving module
     const rebalanced = structuredClone(baseline);
     rebalanced.name = `${baseline.name} (Distributed Recovery)`;
     const survivingMod = rebalanced.modules.find((m) => m.id !== targetMod?.id);
@@ -449,6 +548,51 @@ export function runHabitatSimulation(
     });
   }
 
+  if (config.scenario === 'crew_mission_increase') {
+    const surgeReady = structuredClone(post);
+    delete surgeReady.activeHazards;
+    surgeReady.name = `${baseline.name} (Surge-Ready Variant)`;
+    for (const mod of surgeReady.modules) {
+      const spot = findValidPlacementInModule(surgeReady, mod.id, 2.4, 2.0, 2.4);
+      if (spot) {
+        surgeReady.zones.push({
+          id: `zone-sleep-surge-${Date.now().toString(36)}`,
+          moduleId: mod.id,
+          type: 'sleep',
+          name: 'Surge Crew Berths',
+          x: spot.x,
+          y: 0,
+          z: spot.z,
+          length: 2.4,
+          width: 2.0,
+          height: 2.4,
+          rotationDeg: 0,
+          berthConfig: {
+            berthLength: 2.0,
+            berthWidth: 0.9,
+            berthHeight: 1.0,
+            accessClearance: 0.5,
+            allowStacking: true,
+            stackedLevels: 2,
+          },
+        });
+        break;
+      }
+    }
+    surgeReady.zones.forEach((z) => {
+      if (z.type === 'life_support') {
+        z.supportedCrewRating = surgeReady.mission.crewSize;
+      }
+    });
+    recoveryOptions.push({
+      id: 'rec-surge-capacity',
+      title: 'Add Overflow Sleep Pods & Upgrade ECLSS Rating',
+      description: `Installs surge sleeping pods and upgrades ECLSS rating for ${surgeReady.mission.crewSize} crew.`,
+      recoveredDesign: surgeReady,
+      recoveredScore: evaluateHabitatDesign(surgeReady),
+    });
+  }
+
   const mitigationActions: SimulationResult['mitigationActions'] = [];
 
   if (config.scenario === 'module_fire' || config.scenario === 'hull_breach' || config.scenario === 'multi_failure') {
@@ -461,7 +605,7 @@ export function runHabitatSimulation(
             config.scenario === 'hull_breach'
               ? `Pyrotechnically sever tunnel locks and jettison ${targetMod.name} so structural strain and regolith/vacuum leak cannot propagate.`
               : `Pyrotechnically undock and jettison ${targetMod.name} from the station stack to stop fire & smoke spread to intact modules.`,
-          impactSummary: `Severs ${targetMod.name} & all compartments inside it; seals surviving bulkhead. Station score drops to reflect lost sections.`,
+          impactSummary: `Severs ${targetMod.name} & all compartments inside it; seals surviving bulkhead. Station score reflects permanently lost modules.`,
           category: 'detach',
           targetModuleId: targetMod.id,
         });
@@ -504,7 +648,16 @@ export function runHabitatSimulation(
     }
   } else if (config.scenario === 'hatch_failure' || config.scenario === 'evacuation_egress') {
     const survivingIntact = post.modules.filter((m) => !m.damaged && !m.isolated);
-    if (survivingIntact.length > 0) {
+    if (targetHatch?.kind === 'internal_hatch') {
+      mitigationActions.push({
+        id: 'mit-bypass-transfer',
+        title: `Manual Override on Transfer Hatch (${targetHatch.name})`,
+        description: `Engage manual mechanical dogs to unjam ${targetHatch.name} and restore indoor pressurized transit between modules.`,
+        impactSummary: 'Re-connects severed habitat modules without requiring EVA transfer.',
+        category: 'reroute',
+        targetHatchId: targetHatch.id,
+      });
+    } else if (survivingIntact.length > 0) {
       mitigationActions.push({
         id: 'mit-deploy-aux-exit',
         title: `Seal Failed Hatch & Open Auxiliary Exit`,
@@ -519,8 +672,8 @@ export function runHabitatSimulation(
       id: 'mit-shed-loads',
       title: 'Engage Backup Fuel-Cell Bus & Shed Non-Essential Loads',
       description:
-        'Isolate faulted power bus, shut down Exercise/Lab payloads, and route emergency power to ECLSS & Medical Bay.',
-      impactSummary: 'Restores partial emergency bus power for life support.',
+        'Isolate faulted power bus, shut down Exercise/Lab payloads, and route emergency fuel-cell power to ECLSS & Medical Bay.',
+      impactSummary: 'Restores emergency bus power and reduces electrical load by 25%.',
       category: 'reroute',
     });
   } else if (config.scenario === 'oxygen_failure') {
@@ -529,7 +682,38 @@ export function runHabitatSimulation(
       title: 'Switch to High-Pressure O₂ Reserves & LiOH Scrubbers',
       description:
         'Bypass failed ECLSS rack onto contingency oxygen tanks and portable chemical CO₂ canisters.',
-      impactSummary: 'Provides temporary emergency atmosphere scrubbing for crew survival.',
+      impactSummary: 'Provides emergency atmosphere scrubbing for crew survival.',
+      category: 'reroute',
+    });
+  } else if (config.scenario === 'water_failure') {
+    mitigationActions.push({
+      id: 'mit-backup-water',
+      title: 'Engage Water Rationing & Condensate Recovery',
+      description:
+        'Shut down non-essential hygiene water draw and route cabin humidity condensate through emergency filtration.',
+      impactSummary: 'Recovers ~60% water efficiency and reduces daily crew draw by 20%.',
+      category: 'reroute',
+    });
+  } else if (config.scenario === 'radiation_storm') {
+    const survivingIntact = post.modules.filter((m) => !m.damaged && !m.isolated);
+    if (survivingIntact.length > 0) {
+      mitigationActions.push({
+        id: 'mit-storm-shelter-reconfig',
+        title: 'Reinforce Central Stowage / Water-Wall Storm Refuge',
+        description:
+          'Stack potable water bladders and cargo bags around a central bay to create emergency polyethylene/hydrogen storm shielding for all crew.',
+        impactSummary: 'Expands storm shelter refuge capacity to cover full crew during the SPE alert.',
+        category: 'reroute',
+        targetModuleId: survivingIntact[0].id,
+      });
+    }
+  } else if (config.scenario === 'crew_mission_increase') {
+    mitigationActions.push({
+      id: 'mit-hot-bunking',
+      title: 'Activate 2-Shift Hot-Bunking & Load Rationing',
+      description:
+        'Schedule alternating 12-hour crew sleep shifts and ration electrical & water consumption during the rotation overlap.',
+      impactSummary: 'Increases effective sleep berth scheduling and trims surge load by 15%.',
       category: 'reroute',
     });
   }
@@ -576,7 +760,6 @@ export function applySimulationMitigation(
       post.connections = post.connections.filter(
         (c) => c.fromModuleId !== target.id && c.toModuleId !== target.id
       );
-      // Seal any internal hatch on surviving modules that pointed to the detached module
       post.hatches.forEach((h) => {
         if (h.connectsToModuleId === target.id) {
           h.status = 'closed';
@@ -622,21 +805,149 @@ export function applySimulationMitigation(
         `Action Executed: Auxiliary emergency exit deployed on ${targetMod.name} to restore crew evacuation route.`
       );
     }
+  } else if (action.id === 'mit-bypass-transfer' && action.targetHatchId) {
+    const th = post.hatches.find((h) => h.id === action.targetHatchId);
+    if (th) {
+      th.status = 'open';
+    }
+    post.connections.forEach((c) => {
+      if (c.fromHatchId === action.targetHatchId || c.toHatchId === action.targetHatchId) {
+        c.status = 'open';
+        const other = post.hatches.find(
+          (h) => h.id === (c.fromHatchId === action.targetHatchId ? c.toHatchId : c.fromHatchId)
+        );
+        if (other) other.status = 'open';
+      }
+    });
+    qualitativeNotes.push(
+      `Action Executed: Manual mechanical override cleared ${th?.name ?? 'transfer hatch'}, re-establishing unified indoor pressurized circulation.`
+    );
   } else if (action.id === 'mit-shed-loads') {
     const pwr = post.zones.find((z) => z.type === 'power');
     if (pwr) {
-      pwr.powerOutputKw = Math.max(2, Math.round(post.mission.crewSize * 1.1));
+      pwr.powerOutputKw = Math.max(2, Math.round(post.mission.crewSize * 1.2));
     }
+    if (post.mission.powerLoadKw !== undefined) {
+      post.mission.powerLoadKw = Number((post.mission.powerLoadKw * 0.75).toFixed(1));
+    }
+    post.activeHazards = { ...post.activeHazards, powerBusFailed: false };
     qualitativeNotes.push(
-      'Action Executed: Non-essential science/exercise loads shed; emergency fuel-cell bus keeping ECLSS and Medical online.'
+      'Action Executed: Non-essential science/exercise loads shed (-25% load); emergency fuel-cell bus keeping ECLSS and Medical online.'
     );
   } else if (action.id === 'mit-backup-o2') {
     const ls = post.zones.find((z) => z.type === 'life_support');
     if (ls) {
-      ls.supportedCrewRating = Math.max(1, Math.ceil(post.mission.crewSize * 0.75));
+      ls.supportedCrewRating = Math.max(1, Math.ceil(post.mission.crewSize * 0.85));
     }
+    post.activeHazards = { ...post.activeHazards, oxygenLoopFailed: false };
     qualitativeNotes.push(
       'Action Executed: High-pressure O₂ tanks and portable LiOH CO₂ scrubbers engaged for contingency survival.'
+    );
+  } else if (action.id === 'mit-backup-water') {
+    post.activeHazards = {
+      ...post.activeHazards,
+      waterLoopFailed: true,
+      waterLoopEfficiency: 0.6,
+    };
+    if (post.mission.waterConsumptionLitersPerCrewDay !== undefined) {
+      post.mission.waterConsumptionLitersPerCrewDay = Number(
+        (post.mission.waterConsumptionLitersPerCrewDay * 0.8).toFixed(2)
+      );
+    }
+    qualitativeNotes.push(
+      'Action Executed: Contingency water rationing (-20% draw) and humidity condensate capture (~60% loop recovery) active.'
+    );
+  } else if (action.id === 'mit-storm-shelter-reconfig' && action.targetModuleId) {
+    post.activeHazards = { ...post.activeHazards, stormShelterReinforced: true };
+    const existingShelter = post.zones.find((z) => {
+      const m = post.modules.find((mod) => mod.id === z.moduleId);
+      return z.type === 'radiation_shelter' && m && !m.damaged && !m.isolated;
+    });
+    const reqArea = Math.max(2.4, post.mission.crewSize * 0.68);
+    if (existingShelter) {
+      const candidateLen = Math.max(
+        existingShelter.length,
+        Number((reqArea / Math.max(1.2, existingShelter.width)).toFixed(1))
+      );
+      const validSpot = findValidPlacementInModule(
+        post,
+        existingShelter.moduleId,
+        candidateLen,
+        existingShelter.width,
+        existingShelter.height,
+        existingShelter.id
+      );
+      if (validSpot) {
+        existingShelter.length = candidateLen;
+        existingShelter.x = validSpot.x;
+        existingShelter.z = validSpot.z;
+      }
+      existingShelter.supportedCrewRating = post.mission.crewSize;
+    } else {
+      const targetMod = post.modules.find((m) => m.id === action.targetModuleId && !m.damaged && !m.isolated);
+      if (targetMod) {
+        const spot = findValidPlacementInModule(post, targetMod.id, 2.4, 2.0, 2.2);
+        if (spot) {
+          post.zones.push({
+            id: `zone-storm-refuge-${Date.now().toString(36)}`,
+            moduleId: targetMod.id,
+            type: 'radiation_shelter',
+            name: 'Emergency Water-Wall Storm Refuge',
+            x: spot.x,
+            y: 0,
+            z: spot.z,
+            length: 2.4,
+            width: 2.0,
+            height: 2.2,
+            rotationDeg: 0,
+            supportedCrewRating: post.mission.crewSize,
+          });
+        }
+      }
+    }
+    qualitativeNotes.push(
+      'Action Executed: Potable water bladders and cargo mass stacked around central bay to shield full crew during the SPE storm.'
+    );
+  } else if (action.id === 'mit-hot-bunking') {
+    post.activeHazards = { ...post.activeHazards, hotBunkingActive: true };
+    const sleepZones = post.zones.filter((z) => {
+      const m = post.modules.find((mod) => mod.id === z.moduleId);
+      return z.type === 'sleep' && m && !m.damaged && !m.isolated;
+    });
+    if (sleepZones.length === 0) {
+      const targetMod = post.modules.find((m) => !m.damaged && !m.isolated);
+      if (targetMod) {
+        const spot = findValidPlacementInModule(post, targetMod.id, 2.4, 1.85, 2.4);
+        if (spot) {
+          post.zones.push({
+            id: `zone-hotbunk-${Date.now().toString(36)}`,
+            moduleId: targetMod.id,
+            type: 'sleep',
+            name: 'Emergency Hot-Bunk Alcoves',
+            x: spot.x,
+            y: 0,
+            z: spot.z,
+            length: 2.4,
+            width: 1.85,
+            height: 2.4,
+            rotationDeg: 0,
+            berthConfig: {
+              berthLength: 2.0,
+              berthWidth: 0.9,
+              berthHeight: 1.0,
+              accessClearance: 0.5,
+              allowStacking: true,
+              stackedLevels: 2,
+            },
+          });
+        }
+      }
+    }
+    if (post.mission.powerLoadKw !== undefined) {
+      post.mission.powerLoadKw = Number((post.mission.powerLoadKw * 0.85).toFixed(1));
+    }
+    qualitativeNotes.push(
+      'Action Executed: 2-shift hot-bunking & surge load rationing deployed to absorb overlapping crew demand without hull overlap.'
     );
   } else if (action.id === 'mit-evac-all') {
     post.modules = [];
@@ -651,8 +962,11 @@ export function applySimulationMitigation(
   const postEventScore = evaluateHabitatDesign(post);
 
   const disconnectedModules = post.modules
-    .filter((m) =>
-      postEventScore.routeResults.some((r) => r.moduleId === m.id && !r.isReachable)
+    .filter(
+      (m) =>
+        !m.damaged &&
+        !m.isolated &&
+        postEventScore.routeResults.some((r) => r.moduleId === m.id && !r.isReachable)
     )
     .map((m) => m.name);
 
@@ -691,7 +1005,7 @@ export function applySimulationMitigation(
   }
   if (disconnectedModules.length > 0) {
     criticalConsequences.push(
-      `Isolated modules with no reachable exit: ${disconnectedModules.join(', ')}.`
+      `Isolated active modules with no reachable exit: ${disconnectedModules.join(', ')}.`
     );
   }
   if (current.lostZones.length > 0) {

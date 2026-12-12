@@ -931,24 +931,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
-    let resizeRafId = 0;
-    let lastObsW = 0;
-    let lastObsH = 0;
+    let lastObsW = container.clientWidth || 0;
+    let lastObsH = container.clientHeight || 0;
     const resizeObs = new ResizeObserver(() => {
-      if (resizeRafId) cancelAnimationFrame(resizeRafId);
-      resizeRafId = requestAnimationFrame(() => {
-        resizeRafId = 0;
-        if (!container || disposed) return;
-        const w = container.clientWidth || 960;
-        const h = container.clientHeight || 600;
-        if (w === lastObsW && h === lastObsH) return;
-        lastObsW = w;
-        lastObsH = h;
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        renderer.setSize(w, h, false);
-        requestRender();
-      });
+      if (!container || disposed) return;
+      const w = container.clientWidth || 960;
+      const h = container.clientHeight || 600;
+      if (w === lastObsW && h === lastObsH) return;
+      lastObsW = w;
+      lastObsH = h;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+      controls.update();
+      renderer.autoClear = true;
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+      updateProjectedLabels(Boolean(activeDrag));
     });
     resizeObs.observe(container);
 
@@ -978,7 +977,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
-      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       clearTimeout(frameId);
       resizeObs.disconnect();
       controls.removeEventListener('change', requestRender);

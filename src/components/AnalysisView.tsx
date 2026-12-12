@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,15 +11,23 @@ import {
   Maximize2,
   Minimize2,
   Printer,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Tag,
   Wrench,
 } from 'lucide-react';
+import { AiLoadingBar } from '@/src/components/AiLoadingBar';
 import { Viewport2D } from '@/src/components/Viewport2D';
 import { Viewport3D } from '@/src/components/Viewport3D';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
-import { useHabitatStore, View3DStyle } from '@/src/store/useHabitatStore';
+import { runAnalysisPossibilitySweep } from '@/src/engine/monteCarloPhysics';
+import {
+  AnalysisAiAssessment,
+  getCachedAnalysisAi,
+  setCachedAnalysisAi,
+} from '@/src/store/aiResultCache';
+import { getDesignFeatureFingerprint, useHabitatStore, View3DStyle } from '@/src/store/useHabitatStore';
 import { CategoryAssessment, ScoreCategoryKey } from '@/src/types/habitat';
 
 function ScoreRadialGauge({
@@ -103,7 +111,7 @@ function MiniProgressRing({
   const clamped = Math.max(0, Math.min(100, pct));
   const offset = c - (clamped / 100) * c;
   return (
-    <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+    <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
       <svg viewBox="0 0 56 56" className="h-full w-full -rotate-90">
         <circle
           cx="28"
@@ -125,7 +133,7 @@ function MiniProgressRing({
           strokeDashoffset={offset}
         />
       </svg>
-      <span className="absolute font-display text-sm font-bold text-hf-text tabular-nums">
+      <span className="absolute font-display text-base font-bold text-hf-text tabular-nums">
         {clamped}%
       </span>
     </div>
@@ -317,9 +325,152 @@ export const AnalysisView: React.FC = () => {
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<ScoreCategoryKey | null>(null);
   const [fixFilter, setFixFilter] = useState<'all' | 'critical' | 'auto'>('all');
   const [openTips, setOpenTips] = useState<Record<string, boolean>>({});
+  const [aiAnalysis, setAiAnalysis] = useState<AnalysisAiAssessment | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const aiSeqRef = useRef(0);
 
   const d = activeSimulation ? activeSimulation.postEventDesign : design;
   const s = activeSimulation ? activeSimulation.postEventScore : score;
+
+  const physicsSweep = useMemo(() => runAnalysisPossibilitySweep(d, s, 2500), [d, s]);
+  const designFp = useMemo(() => getDesignFeatureFingerprint(d), [d]);
+  const analysisCacheKey = useMemo(
+    () =>
+      [
+        activeSimulation
+          ? `${activeSimulation.config.scenario}:${(activeSimulation.appliedMitigations ?? []).join(',')}`
+          : 'baseline',
+        designFp,
+        s.overallScore,
+        s.issues.length,
+      ].join('|'),
+    [activeSimulation, designFp, s.overallScore, s.issues.length]
+  );
+
+  const runAnalysisAi = useCallback(
+    async (signal?: AbortSignal, forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = getCachedAnalysisAi(analysisCacheKey);
+        if (cached) {
+          setAiAnalysis(cached);
+          setAiError(null);
+          setAiLoading(false);
+          return;
+        }
+      }
+
+      const seq = ++aiSeqRef.current;
+      setAiAnalysis(null);
+      setAiLoading(true);
+      setAiError(null);
+      try {
+        const layoutDigest = {
+          label: d.name,
+          environment: d.mission.environment,
+          crewSize: d.mission.crewSize,
+          durationDays: d.mission.durationDays,
+          overallScore: s.overallScore,
+          status: s.status,
+          emergencyResilienceScore: s.emergencyResilienceScore,
+          normalOpsScore: s.normalOpsScore,
+          totalUsableVolumeM3: s.totalUsableVolumeM3,
+          nhvPerCrewM3: s.nhvPerCrewM3,
+          requiredNhvPerCrewM3: s.requiredNhvPerCrewM3,
+          sleepAvailable: s.sleepAvailable,
+          sleepRequired: s.sleepRequired,
+          workAvailable: s.workAvailable,
+          workRequired: s.workRequired,
+          hygieneAvailable: s.hygieneAvailable,
+          hygieneRequired: s.hygieneRequired,
+          medicalAvailable: s.medicalAvailable,
+          exerciseAvailable: s.exerciseAvailable,
+          lifeSupportCrewSupported: s.lifeSupportCrewSupported,
+          modules: d.modules.map((m) => ({
+            id: m.id,
+            name: m.name,
+            shape: m.shape,
+            dimensionsM: `${m.length}×${m.width}×${m.height}m`,
+            zoneCount: d.zones.filter((z) => z.moduleId === m.id).length,
+          })),
+          zones: d.zones.map((z) => ({
+            name: z.name,
+            type: z.type,
+            moduleId: z.moduleId,
+            floorAreaM2: Number((z.length * z.width).toFixed(1)),
+          })),
+          spofs: s.dependencyGraph.singlePointsOfFailure.map(
+            (spof) => `${spof.functionName} (100% in ${spof.moduleName})`
+          ),
+          topIssues: s.issues.slice(0, 5).map((i) => ({
+            severity: i.severity,
+            title: i.title,
+            explanation: i.explanation,
+          })),
+          blockedHatchesCount: s.blockedHatchIds.length,
+          overlappingZonesCount: s.overlappingZoneIds.length,
+          outOfBoundsZonesCount: s.outOfBoundsZoneIds.length,
+        };
+
+        const resp = await fetch('/api/analysis-ai', {
+          method: 'POST',
+          signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            layout: layoutDigest,
+            physicsSweep: {
+              passRatePct: physicsSweep.passRatePct,
+              commercialReadiness: physicsSweep.commercialReadiness,
+              thermalMarginPct: physicsSweep.thermalMarginPct,
+              equilibriumTempC: physicsSweep.equilibriumTempC,
+              co2BufferHours: physicsSweep.co2BufferHours,
+              pressureHoldMinutes: physicsSweep.pressureHoldMinutes,
+              topRiskDrivers: physicsSweep.topRiskDrivers.slice(0, 3),
+            },
+          }),
+        });
+        const data = (await resp.json()) as {
+          mode?: string;
+          analysis?: AnalysisAiAssessment;
+          error?: string;
+        };
+        if (seq !== aiSeqRef.current || signal?.aborted) return;
+        if (data.mode === 'ai' && data.analysis) {
+          setCachedAnalysisAi(analysisCacheKey, data.analysis);
+          setAiAnalysis(data.analysis);
+        } else {
+          setAiAnalysis(null);
+          if (data.error) setAiError(data.error);
+        }
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) return;
+        if (seq !== aiSeqRef.current) return;
+        setAiAnalysis(null);
+        setAiError('Could not reach AI analysis server.');
+      } finally {
+        if (seq === aiSeqRef.current && !signal?.aborted) {
+          setAiLoading(false);
+        }
+      }
+    },
+    [d, s, physicsSweep, analysisCacheKey]
+  );
+
+  useEffect(() => {
+    const cached = getCachedAnalysisAi(analysisCacheKey);
+    if (cached) {
+      setAiAnalysis(cached);
+      setAiError(null);
+      setAiLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    runAnalysisAi(controller.signal, false);
+    return () => controller.abort();
+  }, [analysisCacheKey, runAnalysisAi]);
+
+  const activeAiAnalysis =
+    aiAnalysis ?? (!aiLoading ? getCachedAnalysisAi(analysisCacheKey) : null);
 
   const focusAffected = (affectedIds: string[]) => {
     for (const id of affectedIds) {
@@ -568,6 +719,148 @@ export const AnalysisView: React.FC = () => {
               : 'All exterior exits clear'}
           </div>
         </div>
+      </section>
+
+      {/* 2B. 2,500-Trial Physics Sweep & Commercial AI Review */}
+      <section
+        aria-label="Physics and AI Commercial Review"
+        className="rounded-[10px] border border-hf-border bg-hf-workspace p-6 space-y-5"
+      >
+        {aiLoading ? (
+          <AiLoadingBar
+            variant="analysis"
+            title="Running 2,500 Physics Trials & AI Review..."
+          />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5 text-base font-bold text-hf-primary">
+                  <Sparkles className="h-5 w-5" />
+                  <span>AI &amp; {physicsSweep.trialsEvaluated.toLocaleString()}-Trial Physics Check</span>
+                  <span className="text-hf-subtle" aria-hidden="true">·</span>
+                  <span
+                    className={
+                      (activeAiAnalysis?.commercialGrade ?? physicsSweep.commercialReadiness) === 'Mission-Ready'
+                        ? 'text-hf-success'
+                        : (activeAiAnalysis?.commercialGrade ?? physicsSweep.commercialReadiness) === 'Conditional'
+                        ? 'text-hf-warning'
+                        : 'text-hf-danger'
+                    }
+                  >
+                    {activeAiAnalysis?.commercialGrade ?? physicsSweep.commercialReadiness}
+                  </span>
+                </div>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-hf-text">
+                  Commercial Viability &amp; Physical Margin
+                </h2>
+                <p className="text-lg text-hf-muted max-w-3xl leading-relaxed">
+                  {activeAiAnalysis
+                    ? activeAiAnalysis.executiveSummary
+                    : `Tested across ${physicsSweep.trialsEvaluated.toLocaleString()} thermal, air, and single-fault variations: ${physicsSweep.passRatePct}% pass rate.`}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={aiLoading}
+                onClick={() => runAnalysisAi(undefined, true)}
+                className="no-print inline-flex h-11 items-center gap-2 rounded-[7px] border border-hf-primary/60 bg-hf-panel px-5 text-base font-semibold text-hf-primary hover:bg-hf-primary hover:text-hf-on-accent disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="h-5 w-5" />
+                <span>Re-Run AI Check</span>
+              </button>
+            </div>
+
+            {/* 4 Clean Physics Metrics */}
+            <div className="grid grid-cols-2 gap-5 border-t border-hf-border pt-5 sm:grid-cols-4">
+              <div>
+                <div className="text-base font-semibold text-hf-muted">2,500-Run Pass Rate</div>
+                <div
+                  className={`mt-1.5 font-mono text-3xl font-extrabold tabular-nums ${
+                    physicsSweep.passRatePct >= 80
+                      ? 'text-hf-success'
+                      : physicsSweep.passRatePct >= 55
+                      ? 'text-hf-warning'
+                      : 'text-hf-danger'
+                  }`}
+                >
+                  {physicsSweep.passRatePct}%
+                </div>
+              </div>
+              <div>
+                <div className="text-base font-semibold text-hf-muted">Heat Cooling Margin</div>
+                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                  {physicsSweep.thermalMarginPct}%
+                  <span className="ml-1.5 text-base font-semibold text-hf-muted">
+                    ({physicsSweep.equilibriumTempC}°C)
+                  </span>
+                </div>
+              </div>
+              <div>
+                <div className="text-base font-semibold text-hf-muted">Air Buffer (No Scrubber)</div>
+                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                  {physicsSweep.co2BufferHours} hrs
+                </div>
+              </div>
+              <div>
+                <div className="text-base font-semibold text-hf-muted">Small Leak Window</div>
+                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                  {physicsSweep.pressureHoldMinutes} min
+                </div>
+              </div>
+            </div>
+
+            {/* Priority Fixes vs Keep As-Is */}
+            <div className="grid grid-cols-1 gap-6 border-t border-hf-border pt-5 lg:grid-cols-2">
+              <div>
+                <h3 className="text-xl font-bold text-hf-danger">What to Fix First (Highest Impact)</h3>
+                <ul className="mt-3 space-y-3">
+                  {(activeAiAnalysis && activeAiAnalysis.priorityFixes.length > 0
+                    ? activeAiAnalysis.priorityFixes
+                    : physicsSweep.topRiskDrivers.map((r) => ({
+                        title: r.label,
+                        why: `Caused failures in ${r.failureRatePct}% of 2,500 physical test runs.`,
+                        impact: `Could raise pass rate by +${physicsSweep.projectedGainIfFixedPct}%`,
+                      }))
+                  ).map((fix, idx) => (
+                    <li key={idx} className="text-lg leading-relaxed">
+                      <span className="font-bold text-hf-text">{fix.title}</span>
+                      <span className="text-hf-muted"> — {fix.why} </span>
+                      <span className="font-semibold text-hf-success">({fix.impact})</span>
+                    </li>
+                  ))}
+                  {(!activeAiAnalysis || activeAiAnalysis.priorityFixes.length === 0) &&
+                    physicsSweep.topRiskDrivers.length === 0 && (
+                      <li className="text-lg font-medium text-hf-success">
+                        All major physical limits held steady across 2,500 runs.
+                      </li>
+                    )}
+                </ul>
+              </div>
+
+              <div>
+                <h3 className="text-xl font-bold text-hf-success">Working Well — Do Not Change</h3>
+                <ul className="mt-3 space-y-2.5">
+                  {(activeAiAnalysis?.keepAsIs ?? [
+                    `Hull geometry supports ${physicsSweep.co2BufferHours}h passive CO₂ safety buffer.`,
+                    `Thermal rejection holds ${physicsSweep.thermalMarginPct}% margin at ${physicsSweep.equilibriumTempC}°C.`,
+                  ]).map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5 text-lg text-hf-text/95 leading-relaxed">
+                      <span className="text-hf-success font-bold shrink-0" aria-hidden="true">–</span>
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+                {(activeAiAnalysis?.commercialInsight || aiError) && (
+                  <p className="mt-3.5 border-t border-hf-border/60 pt-3 text-base text-hf-muted leading-relaxed">
+                    {activeAiAnalysis ? activeAiAnalysis.commercialInsight : `${aiError} Showing 2,500-trial physics sweep.`}
+                  </p>
+                )}
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* 3. Live 3D / 2D Habitat Preview */}
@@ -826,10 +1119,10 @@ export const AnalysisView: React.FC = () => {
                         style={{ backgroundColor: cat?.color ?? (isLight ? '#2B82D9' : '#6B9FE8') }}
                       />
                       <div className="min-w-0">
-                        <div className="truncate font-display text-xl font-bold text-hf-text">
+                        <div className="truncate font-display text-2xl font-bold text-hf-text">
                           {rep.name}
                         </div>
-                        <div className="mt-0.5 text-base font-medium text-hf-muted">
+                        <div className="mt-1 text-lg font-medium text-hf-muted">
                           {rep.capacityLabel}
                         </div>
                       </div>
@@ -839,15 +1132,15 @@ export const AnalysisView: React.FC = () => {
 
                   <div className="mt-5 grid grid-cols-2 gap-4 border-t border-hf-border pt-4">
                     <div>
-                      <div className="text-sm font-medium text-hf-muted">Current Size</div>
-                      <div className="mt-1 font-display text-lg font-bold text-hf-text tabular-nums">
+                      <div className="text-base font-medium text-hf-muted">Current Size</div>
+                      <div className="mt-1 font-display text-xl font-bold text-hf-text tabular-nums">
                         {rep.floorAreaM2} m² · {rep.usableVolumeM3} m³
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-sm font-medium text-hf-muted">Target Min</div>
+                      <div className="text-base font-medium text-hf-muted">Target Min</div>
                       <div
-                        className={`mt-1 font-display text-lg font-bold tabular-nums ${
+                        className={`mt-1 font-display text-xl font-bold tabular-nums ${
                           undersized ? 'text-hf-danger' : 'text-hf-muted'
                         }`}
                       >
@@ -856,7 +1149,7 @@ export const AnalysisView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-end gap-1.5 text-sm font-semibold text-hf-primary opacity-85 group-hover:opacity-100">
+                  <div className="mt-4 flex items-center justify-end gap-1.5 text-base font-semibold text-hf-primary opacity-90 group-hover:opacity-100">
                     <span>Edit Room</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </div>
@@ -867,16 +1160,16 @@ export const AnalysisView: React.FC = () => {
         )}
       </section>
 
-      {/* 6. Interactive Quick-Fix Action Deck (Clean, Short, Zero Clutter) */}
+      {/* 6. Interactive Quick-Fix Action Deck (Bold, Clear, Large Type) */}
       <section aria-label="Recommended fixes">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-hf-text">
               {s.issues.length === 0
                 ? 'All Checks Passed'
                 : `Quick Fixes (${visibleIssues.length})`}
             </h2>
-            <p className="mt-1 text-base text-hf-muted">
+            <p className="mt-1.5 text-lg text-hf-muted">
               {s.issues.length === 0
                 ? 'Your habitat layout meets all requirements.'
                 : selectedCategoryKey
@@ -886,14 +1179,14 @@ export const AnalysisView: React.FC = () => {
           </div>
 
           {s.issues.length > 0 && (
-            <div className="no-print flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 rounded-[8px] border border-hf-border bg-hf-workspace p-1 text-sm">
+            <div className="no-print flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1 rounded-[8px] border border-hf-border bg-hf-workspace p-1 text-base">
                 <button
                   type="button"
                   onClick={() => setFixFilter('all')}
-                  className={`rounded-[6px] px-3 py-1.5 font-medium transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
                     fixFilter === 'all'
-                      ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                      ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
                   }`}
                 >
@@ -902,9 +1195,9 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFixFilter('critical')}
-                  className={`rounded-[6px] px-3 py-1.5 font-medium transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
                     fixFilter === 'critical'
-                      ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                      ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
                   }`}
                 >
@@ -913,9 +1206,9 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFixFilter('auto')}
-                  className={`rounded-[6px] px-3 py-1.5 font-medium transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
                     fixFilter === 'auto'
-                      ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                      ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
                   }`}
                 >
@@ -927,9 +1220,9 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleApplyNextFix}
-                  className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-4 py-2.5 text-sm font-semibold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
+                  className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-base font-bold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
                 >
-                  <Sparkles className="h-4 w-4" /> Apply Next Fix
+                  <Sparkles className="h-5 w-5" /> Apply Next Fix
                 </button>
               )}
             </div>
@@ -937,11 +1230,11 @@ export const AnalysisView: React.FC = () => {
         </div>
 
         {s.issues.length === 0 ? (
-          <div className="rounded-[10px] border border-hf-success/50 bg-hf-workspace p-6 text-lg text-hf-success">
+          <div className="rounded-[10px] border border-hf-success/50 bg-hf-workspace p-6 text-xl font-medium text-hf-success">
             Everything looks balanced and ready.
           </div>
         ) : visibleIssues.length === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-hf-border bg-hf-workspace p-6 text-base text-hf-muted">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-hf-border bg-hf-workspace p-6 text-lg text-hf-muted">
             <span>No fixes match this filter.</span>
             <button
               type="button"
@@ -949,13 +1242,13 @@ export const AnalysisView: React.FC = () => {
                 setSelectedCategoryKey(null);
                 setFixFilter('all');
               }}
-              className="rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2 text-sm font-semibold text-hf-text hover:border-hf-primary"
+              className="rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-2.5 text-base font-semibold text-hf-text hover:border-hf-primary"
             >
               Show All Fixes
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {visibleIssues.map((issue) => {
               const badgeTone =
                 issue.severity === 'critical'
@@ -965,22 +1258,22 @@ export const AnalysisView: React.FC = () => {
               return (
                 <div
                   key={issue.id}
-                  className="flex flex-col justify-between gap-4 rounded-[10px] border border-hf-border bg-hf-workspace p-5 transition-colors hover:border-hf-primary/70"
+                  className="flex flex-col justify-between gap-5 rounded-[10px] border border-hf-border bg-hf-workspace p-6 transition-colors hover:border-hf-primary/70"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                      <div className="flex flex-wrap items-center gap-2 text-base font-bold">
                         <span className={`capitalize ${badgeTone}`}>{issue.severity}</span>
                         {issue.affectedLabels.length > 0 && (
                           <>
                             <span className="text-hf-subtle" aria-hidden="true">·</span>
-                            <span className="text-hf-muted font-medium">
+                            <span className="text-hf-muted font-semibold">
                               {issue.affectedLabels.join(', ')}
                             </span>
                           </>
                         )}
                       </div>
-                      <h3 className="mt-1.5 font-display text-xl font-bold text-hf-text leading-snug">
+                      <h3 className="mt-2 font-display text-2xl font-bold text-hf-text leading-snug">
                         {issue.title}
                       </h3>
                     </div>
@@ -991,7 +1284,7 @@ export const AnalysisView: React.FC = () => {
                         setOpenTips((prev) => ({ ...prev, [issue.id]: !prev[issue.id] }))
                       }
                       aria-expanded={tipOpen}
-                      className="no-print flex shrink-0 items-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1.5 text-sm font-medium text-hf-muted hover:text-hf-text"
+                      className="no-print flex shrink-0 items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3.5 py-2 text-base font-semibold text-hf-muted hover:text-hf-text"
                     >
                       <span>Tip</span>
                       <ChevronDown
@@ -1001,28 +1294,28 @@ export const AnalysisView: React.FC = () => {
                   </div>
 
                   {tipOpen && (
-                    <p className="text-base text-hf-muted leading-relaxed">
+                    <p className="text-lg text-hf-muted leading-relaxed">
                       {issue.recommendedAction}
                     </p>
                   )}
 
-                  <div className="no-print flex flex-wrap items-center gap-2.5 border-t border-hf-border pt-4">
+                  <div className="no-print flex flex-wrap items-center gap-3 border-t border-hf-border pt-4">
                     {issue.fix && !activeSimulation && (
                       <button
                         type="button"
                         onClick={() => applyFix(issue.fix!)}
-                        className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-4 py-2.5 text-base font-semibold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
+                        className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-lg font-bold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
                       >
-                        <Wrench className="h-4 w-4" /> {issue.fix.label}
+                        <Wrench className="h-5 w-5" /> {issue.fix.label}
                       </button>
                     )}
                     {issue.affectedIds.length > 0 && (
                       <button
                         type="button"
                         onClick={() => focusAffected(issue.affectedIds)}
-                        className="flex items-center gap-2 rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2.5 text-base font-medium text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                        className="flex items-center gap-2 rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-3 text-lg font-semibold text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
                       >
-                        <Crosshair className="h-4 w-4 text-hf-primary" /> Open Room
+                        <Crosshair className="h-5 w-5 text-hf-primary" /> Open Room
                       </button>
                     )}
                   </div>

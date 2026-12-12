@@ -343,7 +343,11 @@ export function evaluateZoneCapacities(
       const berthRes = isUnusable
         ? { validBerths: 0, attemptedBerths: 0, rejectedReason: 'Invalid overlap or boundary violation.' }
         : calculateValidBerthsForZone(zone, mod, design.ruleProfile);
-      sleepAvailable += berthRes.validBerths;
+      const effectiveCrewSupported =
+        design.activeHazards?.hotBunkingActive && berthRes.validBerths > 0
+          ? Math.floor(berthRes.validBerths * 1.75)
+          : berthRes.validBerths;
+      sleepAvailable += effectiveCrewSupported;
       zoneReports.push({
         zoneId: zone.id,
         type: zone.type,
@@ -354,12 +358,16 @@ export function evaluateZoneCapacities(
         floorAreaM2: Number(area.toFixed(1)),
         minRequiredVolumeM3: minReq.minVolumeM3,
         minRequiredAreaM2: minReq.minAreaM2,
-        supportsCrewCount: berthRes.validBerths,
-        capacityLabel: `${berthRes.validBerths} berths (supports ${berthRes.validBerths} crew)`,
-        availableCount: berthRes.validBerths,
+        supportsCrewCount: effectiveCrewSupported,
+        capacityLabel: design.activeHazards?.hotBunkingActive
+          ? `${berthRes.validBerths} berths · hot-bunking (${effectiveCrewSupported} crew)`
+          : `${berthRes.validBerths} berths (supports ${berthRes.validBerths} crew)`,
+        availableCount: effectiveCrewSupported,
         requiredCount: sleepRequired,
         status: isUnusable || berthRes.validBerths === 0 ? 'fail' : berthRes.rejectedReason ? 'caution' : 'pass',
-        notes: berthRes.rejectedReason ?? `${berthRes.validBerths} crew berths verified. ${minReq.benchmarkLabel}.`,
+        notes: design.activeHazards?.hotBunkingActive
+          ? `2-shift alternating berth schedule supports ${effectiveCrewSupported} crew across ${berthRes.validBerths} physical berths.`
+          : berthRes.rejectedReason ?? `${berthRes.validBerths} crew berths verified. ${minReq.benchmarkLabel}.`,
       });
     } else if (zone.type === 'food') {
       const supportsCrew = isUnusable ? 0 : Math.max(0, Math.floor((area - 1.0) / 0.35));

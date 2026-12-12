@@ -109,10 +109,10 @@ export const ZoneTray: React.FC = () => {
   };
 
   return (
-    <div className="relative z-30 flex flex-col gap-2.5 lg:flex-row lg:items-stretch">
-      {/* Bottom Module / Zone Cards + Non-Clipped Systems Menu */}
-      <div className="relative flex flex-1 min-w-0 items-stretch gap-2 rounded-[10px] border border-hf-border bg-hf-panel p-2">
-        <div className="flex flex-1 min-w-0 items-center gap-2 overflow-x-auto">
+    <div className="relative z-30 flex flex-col gap-3 lg:flex-row lg:items-stretch">
+      {/* Bottom Room Cards + Systems Menu */}
+      <div className="relative flex flex-1 min-w-0 items-stretch gap-2.5 rounded-[12px] border border-hf-border bg-hf-panel p-2.5">
+        <div className="flex flex-1 min-w-0 items-center gap-2.5 overflow-x-auto">
           {CORE_ZONE_TYPES.map((type) => {
             const cat = ZONE_CATALOG[type];
             const info = getSummaryForType(type);
@@ -135,7 +135,7 @@ export const ZoneTray: React.FC = () => {
                   e.dataTransfer.setData('application/x-habiforge-zone', type);
                   e.dataTransfer.effectAllowed = 'copy';
                 }}
-                className={`group relative flex min-w-[112px] flex-1 cursor-pointer flex-col items-center justify-center rounded-[7px] border px-2.5 py-2 text-center transition-colors ${borderTone}`}
+                className={`group relative flex min-w-[116px] flex-1 cursor-pointer flex-col items-center justify-center rounded-[8px] border px-3 py-2.5 text-center transition-colors ${borderTone}`}
                 onClick={() => {
                   if (info.zones.length > 0) {
                     selectZone(info.zones[0].id);
@@ -146,21 +146,21 @@ export const ZoneTray: React.FC = () => {
                 }}
                 title={
                   activeTab === 'edit'
-                    ? 'Click to select/add, or drag directly into the 3D/2D habitat'
-                    : 'Click to highlight compartment · Click + or drag to add in Edit mode'
+                    ? 'Click to select or drag directly into the habitat'
+                    : 'Click to highlight room · Click + or drag to add in Edit mode'
                 }
               >
                 <div
-                  className="mb-1 flex items-center justify-center"
+                  className="mb-1.5 flex items-center justify-center"
                   style={{ color: cat.color }}
                 >
                   {ZONE_ICONS[type]}
                 </div>
-                <div className="text-sm font-medium text-hf-text whitespace-nowrap">
+                <div className="text-[15px] font-semibold text-hf-text whitespace-nowrap leading-tight">
                   {cat.shortLabel}
                 </div>
                 <div
-                  className={`mt-0.5 font-mono text-xs whitespace-nowrap ${
+                  className={`mt-1 text-sm font-medium tabular-nums whitespace-nowrap ${
                     info.status === 'fail'
                       ? 'text-hf-danger'
                       : info.status === 'warn'
@@ -180,9 +180,9 @@ export const ZoneTray: React.FC = () => {
                       setActiveTab('edit');
                     }}
                     title={`Add another ${cat.shortLabel} zone`}
-                    className="absolute top-1.5 right-1.5 hidden rounded-[5px] bg-hf-elevated p-1 text-hf-muted hover:bg-hf-primary hover:text-hf-on-accent group-hover:block"
+                    className="absolute top-1.5 right-1.5 hidden rounded-[6px] bg-hf-elevated p-1 text-hf-muted hover:bg-hf-primary hover:text-hf-on-accent group-hover:block"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4" />
                   </button>
                 )}
               </div>
@@ -190,32 +190,32 @@ export const ZoneTray: React.FC = () => {
           })}
         </div>
 
-        {/* More Systems button kept outside overflow-x-auto so popover never clips behind viewport */}
+        {/* More Systems button kept outside overflow-x-auto so popover never clips */}
         <div ref={systemsRef} className="relative shrink-0">
           <button
             type="button"
             aria-expanded={moreOpen}
             onClick={() => setMoreOpen((o) => !o)}
-            className={`flex h-full min-w-[88px] flex-col items-center justify-center rounded-[7px] border px-3 py-2 transition-colors ${
+            className={`flex h-full min-w-[96px] flex-col items-center justify-center rounded-[8px] border px-3.5 py-2.5 transition-colors ${
               moreOpen
                 ? 'border-hf-primary bg-hf-elevated text-hf-text'
                 : 'border-hf-border bg-hf-workspace text-hf-muted hover:border-hf-subtle hover:text-hf-text'
             }`}
           >
-            <Cpu className="mb-1 h-4 w-4 text-hf-primary" />
-            <span className="text-sm font-medium whitespace-nowrap">Systems</span>
-            <span className="mt-0.5 flex items-center gap-0.5 text-xs text-hf-subtle">
-              <MoreHorizontal className="h-3 w-3" /> More
+            <Cpu className="mb-1.5 h-5 w-5 text-hf-primary" />
+            <span className="text-[15px] font-semibold whitespace-nowrap leading-tight">Systems</span>
+            <span className="mt-1 flex items-center gap-1 text-sm text-hf-subtle">
+              <MoreHorizontal className="h-3.5 w-3.5" /> More
             </span>
           </button>
 
           {moreOpen && (
-            <div className="absolute right-0 bottom-full z-50 mb-3 w-72 rounded-[10px] border border-hf-border bg-hf-panel p-2.5">
-              <div className="mb-2 flex items-center justify-between px-2">
-                <span className="text-sm font-semibold text-hf-text">
+            <div className="absolute right-0 bottom-full z-50 mb-3 w-80 rounded-[12px] border border-hf-border bg-hf-panel p-3">
+              <div className="mb-2.5 flex items-center justify-between px-2">
+                <span className="text-base font-semibold text-hf-text">
                   Add Support Systems
                 </span>
-                <span className="text-xs text-hf-subtle">Click or Drag</span>
+                <span className="text-sm text-hf-subtle">Click or Drag</span>
               </div>
               <div className="space-y-1">
                 {INFRA_ZONE_TYPES.map((type) => {
@@ -237,9 +237,9 @@ export const ZoneTray: React.FC = () => {
                         setActiveTab('edit');
                         setMoreOpen(false);
                       }}
-                      className="flex w-full items-center justify-between rounded-[7px] px-2.5 py-2 text-left text-sm text-hf-text hover:bg-hf-elevated disabled:opacity-50"
+                      className="flex w-full items-center justify-between rounded-[8px] px-3 py-2.5 text-left text-[15px] font-medium text-hf-text hover:bg-hf-elevated disabled:opacity-50"
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2.5">
                         <span style={{ color: cat.color }}>{ZONE_ICONS[type]}</span>
                         {cat.label}
                       </span>
@@ -254,13 +254,13 @@ export const ZoneTray: React.FC = () => {
       </div>
 
       {/* Context Tip Card */}
-      <div className="flex w-full shrink-0 items-center gap-3 rounded-[10px] border border-hf-border bg-hf-panel px-4 py-3 lg:w-[340px]">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-info">
-          <Lightbulb className="h-4 w-4" />
+      <div className="flex w-full shrink-0 items-center gap-3.5 rounded-[12px] border border-hf-border bg-hf-panel px-5 py-3.5 lg:w-[376px]">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] bg-hf-elevated text-hf-info">
+          <Lightbulb className="h-5 w-5" />
         </div>
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-hf-info">Tip</div>
-          <p className="line-clamp-2 text-sm text-hf-muted leading-snug">{effectiveScore.contextTip}</p>
+          <div className="text-[15px] font-semibold text-hf-info">Tip</div>
+          <p className="line-clamp-2 text-[15px] text-hf-muted leading-snug">{effectiveScore.contextTip}</p>
         </div>
       </div>
     </div>

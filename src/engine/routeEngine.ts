@@ -13,6 +13,7 @@ export function evaluateEgressRoutes(design: HabitatDesign): {
   obstructions: ReturnType<typeof detectHatchObstructions>;
   reachableExitCount: number;
   disconnectedModuleIds: string[];
+  internalPartitionCount: number;
 } {
   const obstructions = detectHatchObstructions(design);
   const obstructedSet = new Set(obstructions.map((o) => o.hatchId));
@@ -123,6 +124,7 @@ export function evaluateEgressRoutes(design: HabitatDesign): {
   const disconnectedModuleIds: string[] = [];
 
   for (const mod of design.modules) {
+    if (mod.isolated || mod.damaged) continue;
     const res = bfsFindExits(mod.id);
     if (res.exits.length === 0) {
       disconnectedModuleIds.push(mod.id);
@@ -131,6 +133,9 @@ export function evaluateEgressRoutes(design: HabitatDesign): {
   }
 
   for (const zone of design.zones) {
+    const parentMod = design.modules.find((m) => m.id === zone.moduleId);
+    if (!parentMod || parentMod.isolated || parentMod.damaged) continue;
+
     const res = bfsFindExits(zone.moduleId);
     // Check approximate topological independent path count by testing removal of intermediate modules
     let independentPaths = res.exits.length > 0 ? 1 : 0;
@@ -156,11 +161,31 @@ export function evaluateEgressRoutes(design: HabitatDesign): {
     });
   }
 
+  // Count connected pressurized components among active modules
+  const seenComp = new Set<string>();
+  let internalPartitionCount = 0;
+  for (const mod of design.modules) {
+    if (mod.isolated || mod.damaged || seenComp.has(mod.id)) continue;
+    internalPartitionCount++;
+    const stack = [mod.id];
+    seenComp.add(mod.id);
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      for (const edge of adj.get(curr) ?? []) {
+        if (!seenComp.has(edge.nextModuleId)) {
+          seenComp.add(edge.nextModuleId);
+          stack.push(edge.nextModuleId);
+        }
+      }
+    }
+  }
+
   return {
     routeResults,
     blockedHatchIds: Array.from(blockedHatchIds),
     obstructions,
     reachableExitCount: allReachableExits.size,
     disconnectedModuleIds,
+    internalPartitionCount,
   };
 }

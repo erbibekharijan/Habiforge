@@ -16,6 +16,7 @@ import {
   Eye,
   EyeOff,
   GitCompare,
+  GripHorizontal,
   Grid3X3,
   Hand,
   Home,
@@ -56,7 +57,7 @@ import { Viewport2D } from '@/src/components/Viewport2D';
 import { Viewport3D, ViewportContextMenuRequest } from '@/src/components/Viewport3D';
 import { ZoneTray } from '@/src/components/ZoneTray';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
-import { useHabitatStore } from '@/src/store/useHabitatStore';
+import { getDesignFeatureFingerprint, useHabitatStore } from '@/src/store/useHabitatStore';
 import { ZoneType } from '@/src/types/habitat';
 
 const QUICK_ZONE_TYPES: ZoneType[] = [
@@ -139,6 +140,9 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
 
   const [contextMenu, setContextMenu] = useState<ViewportContextMenuRequest | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [simViewportHeight, setSimViewportHeight] = useState(320);
+  const [simViewportCollapsed, setSimViewportCollapsed] = useState(false);
+  const simResizeDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<'home' | 'reload' | null>(null);
   const [saveDialogState, setSaveDialogState] = useState<{
     open: boolean;
@@ -173,23 +177,27 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     [onExitToHome, startFreshSetup]
   );
 
+  const currentDesignFingerprint = getDesignFeatureFingerprint(design);
+
+  const matchingSnapshot = activeSnapshot
+    ? snapshots.find((s) => s.id === activeSnapshot.id) ?? null
+    : snapshots.find(
+        (s) =>
+          s.design.name.trim().toLowerCase() === design.name.trim().toLowerCase() ||
+          getDesignFeatureFingerprint(s.design) === currentDesignFingerprint
+      ) ?? null;
+
   const openSaveFlow = useCallback(
     (afterSave: 'home' | 'reload' | 'new_mission' | null = null) => {
-      if (activeSnapshot) {
-        setSaveDialogState({
-          open: true,
-          copyName: `${design.name} (${score.overallScore}%) Copy`,
-          afterSave,
-        });
-        return;
-      }
-      saveNamedSnapshot(
-        `${design.name} (${score.overallScore}%)`,
-        afterSave ? 'Saved before leaving workspace.' : 'Saved from top toolbar.'
-      );
-      completeAfterSaveAction(afterSave);
+      setSaveDialogState({
+        open: true,
+        copyName: matchingSnapshot
+          ? `${design.name} (${score.overallScore}%) Copy`
+          : `${design.name} (${score.overallScore}%)`,
+        afterSave,
+      });
     },
-    [activeSnapshot, design.name, score.overallScore, saveNamedSnapshot, completeAfterSaveAction]
+    [matchingSnapshot, design.name, score.overallScore]
   );
 
   const requestLeaveWorkspace = useCallback(
@@ -520,9 +528,65 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     ? 'rotate'
     : viewportTool;
 
-  const renderViewportStage = (heightClass: string) => (
+  const handleSimPullPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startingHeight = simViewportCollapsed ? 220 : simViewportHeight;
+      if (simViewportCollapsed) {
+        setSimViewportCollapsed(false);
+        setSimViewportHeight(220);
+      }
+      simResizeDragRef.current = { startY: e.clientY, startHeight: startingHeight };
+      let latestHeight = startingHeight;
+      let dragRafId = 0;
+
+      const applyDomHeight = () => {
+        dragRafId = 0;
+        if (viewportStageRef.current && !isFullscreen) {
+          viewportStageRef.current.style.height = `${latestHeight}px`;
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!simResizeDragRef.current) return;
+        const deltaY = ev.clientY - simResizeDragRef.current.startY;
+        const maxH =
+          typeof window !== 'undefined'
+            ? Math.max(420, Math.round(window.innerHeight * 0.78))
+            : 720;
+        latestHeight = Math.max(
+          150,
+          Math.min(maxH, simResizeDragRef.current.startHeight + deltaY)
+        );
+        if (!dragRafId) {
+          dragRafId = window.requestAnimationFrame(applyDomHeight);
+        }
+      };
+
+      const onUp = () => {
+        if (dragRafId) {
+          window.cancelAnimationFrame(dragRafId);
+          dragRafId = 0;
+        }
+        applyDomHeight();
+        simResizeDragRef.current = null;
+        setSimViewportHeight(latestHeight);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [simViewportCollapsed, simViewportHeight, isFullscreen]
+  );
+
+  const renderViewportStage = (heightClass: string, heightPx?: number) => (
     <div
       ref={viewportStageRef}
+      style={!isFullscreen && typeof heightPx === 'number' ? { height: `${heightPx}px` } : undefined}
       className={
         isFullscreen
           ? 'fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-hf-main'
@@ -1148,8 +1212,79 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
           ) : activeTab === 'saved' ? (
             <SavedView />
           ) : activeTab === 'simulate' ? (
-            <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto pr-0.5">
-              {renderViewportStage('h-[270px] shrink-0 w-full')}
+            <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto pr-1">
+              {!simViewportCollapsed && renderViewportStage('shrink-0 w-full', simViewportHeight)}
+
+              {/* Draggable Pull-Down / Pull-Up Handle + Workspace Quick Buttons */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hf-border bg-hf-panel px-3 py-1.5 shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('overview')}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-elevated px-3 text-sm font-semibold text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                  >
+                    <Home className="h-3.5 w-3.5 text-hf-primary" />
+                    <span>Open Workspace</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (simViewportCollapsed) {
+                        setSimViewportCollapsed(false);
+                        setSimViewportHeight(340);
+                      } else if (simViewportHeight < 500) {
+                        setSimViewportHeight(560);
+                      } else {
+                        setSimViewportHeight(320);
+                      }
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                  >
+                    {simViewportCollapsed || simViewportHeight < 500 ? (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5 text-hf-primary" />
+                        <span>Expand Satellite</span>
+                      </>
+                    ) : (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5 text-hf-primary" />
+                        <span>Compact Satellite</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Tactile Drag Bar to Pull Down / Pull Up */}
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  title="Drag down or up to resize satellite window"
+                  onPointerDown={handleSimPullPointerDown}
+                  className="flex flex-1 min-w-[160px] cursor-ns-resize touch-none select-none items-center justify-center gap-2 rounded-md py-1.5 text-xs font-semibold text-hf-muted hover:bg-hf-elevated hover:text-hf-text transition-colors"
+                >
+                  <GripHorizontal className="h-4 w-4 text-hf-primary shrink-0" />
+                  <span className="hidden sm:inline">Pull down or up to resize satellite view</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSimViewportCollapsed((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-muted hover:text-hf-text transition-colors whitespace-nowrap"
+                >
+                  {simViewportCollapsed ? (
+                    <>
+                      <ChevronDown className="h-4 w-4" />
+                      <span>Show Satellite</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="h-4 w-4" />
+                      <span>Hide Satellite</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
               <SimulateView />
             </div>
           ) : (
@@ -1357,93 +1492,150 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         </div>
       )}
 
-      {/* Save Options Modal: Replace Existing Save vs Save as Copy */}
-      {saveDialogState.open && activeSnapshot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-hf-main/80 p-4">
-          <div className="w-full max-w-md rounded-[10px] border border-hf-border bg-hf-panel p-6">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-primary">
-                <Save className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg font-bold text-hf-text">
-                  Save Changes
-                </h2>
-                <p className="mt-1 text-sm text-hf-muted leading-relaxed">
-                  You already saved <span className="font-semibold text-hf-text">"{activeSnapshot.name}"</span>.
-                  Choose whether to replace that save or create a new copy.
-                </p>
-              </div>
-            </div>
+      {/* Save Options Modal (Opens on Single Click; Replace Existing Save vs Save New/Copy) */}
+      {saveDialogState.open && (() => {
+        const hasExactMatch = Boolean(
+          matchingSnapshot &&
+            getDesignFeatureFingerprint(matchingSnapshot.design) === currentDesignFingerprint
+        );
 
-            <div className="mt-5 space-y-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const after = saveDialogState.afterSave;
-                  overwriteActiveSnapshot(activeSnapshot.name, 'Replaced with latest edits.');
-                  setSaveDialogState({ open: false, copyName: '', afterSave: null });
-                  completeAfterSaveAction(after);
-                }}
-                className="flex w-full items-center justify-between rounded-[10px] border border-hf-primary bg-hf-elevated px-4 py-3 text-left transition-colors hover:bg-hf-primary/15"
-              >
-                <div>
-                  <div className="text-sm font-semibold text-hf-text">
-                    Replace Existing Save
-                  </div>
-                  <div className="text-xs text-hf-muted">
-                    Overwrite "{activeSnapshot.name}" with current changes
-                  </div>
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-hf-main/80 p-4">
+            <div className="w-full max-w-md rounded-[10px] border border-hf-border bg-hf-panel p-6">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-primary">
+                  <Save className="h-5 w-5" />
                 </div>
-                <Save className="h-4 w-4 shrink-0 text-hf-primary" />
-              </button>
+                <div>
+                  <h2 className="font-display text-xl font-bold text-hf-text">
+                    {matchingSnapshot ? 'Save Changes' : 'Save Layout to Saved Tab'}
+                  </h2>
+                  <p className="mt-1 text-base text-hf-muted leading-relaxed">
+                    {matchingSnapshot ? (
+                      hasExactMatch ? (
+                        <>
+                          <span className="font-semibold text-hf-text">"{matchingSnapshot.name}"</span> already has these exact same features. Replace it instead of creating a duplicate.
+                        </>
+                      ) : (
+                        <>
+                          You already saved <span className="font-semibold text-hf-text">"{matchingSnapshot.name}"</span>, and features have changed. Choose to replace or save as a new copy.
+                        </>
+                      )
+                    ) : (
+                      'Name this habitat snapshot so you can reopen or compare it later in the Saved tab.'
+                    )}
+                  </p>
+                </div>
+              </div>
 
-              <div className="rounded-[10px] border border-hf-border bg-hf-workspace p-3.5 space-y-2.5">
-                <label className="block text-xs font-medium text-hf-muted">
-                  Or Save as a New Copy
-                </label>
-                <input
-                  type="text"
-                  value={saveDialogState.copyName}
-                  onChange={(e) =>
-                    setSaveDialogState((prev) => ({ ...prev, copyName: e.target.value }))
-                  }
-                  placeholder="Enter copy name..."
-                  className="w-full rounded-[7px] border border-hf-border bg-hf-panel px-3 py-2 text-sm text-hf-text placeholder:text-hf-subtle focus:border-hf-primary focus:outline-none"
-                />
+              <div className="mt-5 space-y-3">
+                {matchingSnapshot ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const after = saveDialogState.afterSave;
+                        useHabitatStore.setState({ activeSnapshotId: matchingSnapshot.id });
+                        overwriteActiveSnapshot(matchingSnapshot.name, 'Updated with latest edits.');
+                        setSaveDialogState({ open: false, copyName: '', afterSave: null });
+                        completeAfterSaveAction(after);
+                      }}
+                      className="flex w-full items-center justify-between rounded-[10px] border border-hf-primary bg-hf-elevated px-4 py-3 text-left transition-colors hover:bg-hf-primary/15"
+                    >
+                      <div>
+                        <div className="text-base font-semibold text-hf-text">
+                          {hasExactMatch ? 'Update Existing Save' : 'Replace Existing Save'}
+                        </div>
+                        <div className="text-sm text-hf-muted">
+                          Keep one clean entry for "{matchingSnapshot.name}"
+                        </div>
+                      </div>
+                      <Save className="h-4 w-4 shrink-0 text-hf-primary" />
+                    </button>
+
+                    {!hasExactMatch && (
+                      <div className="rounded-[10px] border border-hf-border bg-hf-workspace p-3.5 space-y-2.5">
+                        <label className="block text-sm font-medium text-hf-muted">
+                          Or Save as a New Copy
+                        </label>
+                        <input
+                          type="text"
+                          value={saveDialogState.copyName}
+                          onChange={(e) =>
+                            setSaveDialogState((prev) => ({ ...prev, copyName: e.target.value }))
+                          }
+                          placeholder="Enter copy name..."
+                          className="w-full rounded-[7px] border border-hf-border bg-hf-panel px-3 py-2 text-base text-hf-text placeholder:text-hf-subtle focus:border-hf-primary focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const after = saveDialogState.afterSave;
+                            saveNamedSnapshot(
+                              saveDialogState.copyName.trim() || `${design.name} (Copy)`,
+                              `Copy branched from "${matchingSnapshot.name}".`
+                            );
+                            setSaveDialogState({ open: false, copyName: '', afterSave: null });
+                            completeAfterSaveAction(after);
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2.5 text-base font-semibold text-hf-text hover:border-hf-primary"
+                        >
+                          <Copy className="h-4 w-4 text-hf-primary" />
+                          Create Copy
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-[10px] border border-hf-border bg-hf-workspace p-4 space-y-3">
+                    <label className="block text-sm font-medium text-hf-muted">
+                      Layout Snapshot Name
+                    </label>
+                    <input
+                      type="text"
+                      value={saveDialogState.copyName}
+                      onChange={(e) =>
+                        setSaveDialogState((prev) => ({ ...prev, copyName: e.target.value }))
+                      }
+                      placeholder="Enter snapshot name..."
+                      className="w-full rounded-[7px] border border-hf-border bg-hf-panel px-3.5 py-2.5 text-base text-hf-text placeholder:text-hf-subtle focus:border-hf-primary focus:outline-none"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const after = saveDialogState.afterSave;
+                        saveNamedSnapshot(
+                          saveDialogState.copyName.trim() || `${design.name} (${score.overallScore}%)`,
+                          after ? 'Saved before leaving workspace.' : 'Saved from top toolbar.'
+                        );
+                        setSaveDialogState({ open: false, copyName: '', afterSave: null });
+                        completeAfterSaveAction(after);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-[7px] bg-hf-primary px-4 py-2.5 text-base font-semibold text-hf-on-accent hover:bg-hf-primary-hover"
+                    >
+                      <Save className="h-4 w-4" />
+                      Save to Saved Tab
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 flex justify-end">
                 <button
                   type="button"
-                  onClick={() => {
-                    const after = saveDialogState.afterSave;
-                    saveNamedSnapshot(
-                      saveDialogState.copyName.trim() || `${design.name} (Copy)`,
-                      `Copy branched from "${activeSnapshot.name}".`
-                    );
-                    setSaveDialogState({ open: false, copyName: '', afterSave: null });
-                    completeAfterSaveAction(after);
-                  }}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2 text-sm font-semibold text-hf-text hover:border-hf-primary"
+                  onClick={() =>
+                    setSaveDialogState({ open: false, copyName: '', afterSave: null })
+                  }
+                  className="rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2 text-base font-medium text-hf-muted hover:text-hf-text"
                 >
-                  <Copy className="h-4 w-4 text-hf-primary" />
-                  Create Copy
+                  Cancel
                 </button>
               </div>
             </div>
-
-            <div className="mt-5 flex justify-end">
-              <button
-                type="button"
-                onClick={() =>
-                  setSaveDialogState({ open: false, copyName: '', afterSave: null })
-                }
-                className="rounded-[7px] border border-hf-border bg-hf-elevated px-4 py-2 text-sm font-medium text-hf-muted hover:text-hf-text"
-              >
-                Cancel
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Reset Confirmation Modal */}
       {resetConfirmOpen && (

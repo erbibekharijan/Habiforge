@@ -153,6 +153,17 @@ export interface RuleProfile {
   weights: CategoryWeights;
 }
 
+export interface ActiveHazardState {
+  radiationStormActive?: boolean;
+  stormShelterReinforced?: boolean;
+  waterLoopFailed?: boolean;
+  waterLoopEfficiency?: number;
+  oxygenLoopFailed?: boolean;
+  powerBusFailed?: boolean;
+  hotBunkingActive?: boolean;
+  stormSeverity?: 'moderate' | 'severe';
+}
+
 export interface HabitatDesign {
   id: string;
   name: string;
@@ -165,6 +176,7 @@ export interface HabitatDesign {
   hatches: HatchSpec[];
   connections: ConnectionSpec[];
   ruleProfile: RuleProfile;
+  activeHazards?: ActiveHazardState;
 }
 
 export type IssueSeverity = 'critical' | 'major' | 'moderate' | 'minor';
@@ -401,6 +413,8 @@ export interface SavedComparison {
   rightId: string;
   leftLabel: string;
   rightLabel: string;
+  leftFingerprint?: string;
+  rightFingerprint?: string;
   viewMode: '2d' | '3d';
   verdictSummary: string;
   createdAt: string;

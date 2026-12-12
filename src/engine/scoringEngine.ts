@@ -209,7 +209,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     }
   }
 
-  // 2. Volume & Space
+  // 2. Volume & Space (continuous concave NHV curve + floor saturation penalty)
   const totalGrossVolumeM3 = activeModules.reduce(
     (sum, m) => sum + computeModuleGrossVolumeM3(m),
     0
@@ -218,13 +218,26 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   const nhvPerCrewM3 = totalUsableVolumeM3 / crew;
   const requiredNhvPerCrewM3 = getRequiredNhvPerCrewM3(design);
 
+  const totalUsableFloorAreaM2 = activeModules.reduce((sum, m) => {
+    const env = getModuleUsableEnvelope(m);
+    return sum + env.halfLength * 2 * (env.halfWidth * 2);
+  }, 0);
+  const totalActiveZoneAreaM2 = activeZones.reduce((sum, z) => sum + z.length * z.width, 0);
+  const floorUtilization =
+    totalUsableFloorAreaM2 > 0 ? totalActiveZoneAreaM2 / totalUsableFloorAreaM2 : 0;
+  const crowdingPenalty =
+    floorUtilization > 0.82 ? Math.min(12, ((floorUtilization - 0.82) / 0.18) * 12) : 0;
+
   let spaceScore = 100;
   let spacePassed = 0;
   let spaceFailed = 0;
 
   if (activeModules.length === 0 || nhvPerCrewM3 < requiredNhvPerCrewM3) {
     const ratio = activeModules.length === 0 ? 0 : Math.max(0, nhvPerCrewM3 / requiredNhvPerCrewM3);
-    spaceScore = activeModules.length === 0 ? 0 : Math.round(ratio * 90);
+    spaceScore =
+      activeModules.length === 0
+        ? 0
+        : Math.max(0, Math.round(92 * Math.pow(ratio, 1.3) - crowdingPenalty));
     spaceFailed++;
     const severity = ratio < 0.7 ? 'critical' : 'major';
     const rule = getRuleById('VOL-001');
@@ -256,6 +269,9 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       blocking: severity === 'critical',
     });
   } else {
+    const ratio = nhvPerCrewM3 / Math.max(1, requiredNhvPerCrewM3);
+    const marginBonus = 5 * Math.min(1, (ratio - 1) / 0.35);
+    spaceScore = Math.max(0, Math.min(100, Math.round(95 + marginBonus - crowdingPenalty)));
     spacePassed++;
   }
 
@@ -556,12 +572,12 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       limitations: 'Topological reachability; evacuation transit time is not calculated.',
       blocking: true,
     });
-  } else if (design.zones.length > 0) {
-    egressPassed += design.zones.length;
+  } else if (activeZones.length > 0) {
+    egressPassed += activeZones.length;
   }
 
   if (
-    (crew > t.requireDualEgressAboveCrew || design.modules.length > 1) &&
+    (crew > t.requireDualEgressAboveCrew || activeModules.length > 1) &&
     egress.reachableExitCount < 2
   ) {
     egressFailed++;
@@ -587,9 +603,31 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     egressPassed++;
   }
 
+  if (egress.internalPartitionCount > 1) {
+    egressFailed++;
+    issues.push({
+      id: 'issue-egress-partitioned',
+      ruleId: 'EGR-003',
+      category: 'egressRoutes',
+      severity: 'major',
+      title: `Pressurized habitat split into ${egress.internalPartitionCount} isolated sections`,
+      affectedIds: activeModules.map((m) => m.id),
+      affectedLabels: activeModules.map((m) => m.name),
+      measuredValue: `${egress.internalPartitionCount} disconnected pressurized islands`,
+      expectedValue: '1 unified pressurized network',
+      explanation: `An internal transfer hatch or tunnel between active modules is closed or failed, cutting crew off from zones in adjacent modules without external EVA.`,
+      whyItMatters: 'Crew trapped on one side lose indoor access to sleep, medical, sanitation, galley, or ECLSS compartments in other modules.',
+      recommendedAction: 'Restore internal hatch passage or verify both isolated sections hold redundant life support and exits.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Inter-Module Pressurized Continuity Check',
+      limitations: 'Topological module-graph connectivity.',
+      blocking: false,
+    });
+  }
+
   // 5. Adjacency & Noise
   const adjConflicts = evaluateAdjacencyAndNoise(design);
-  let adjPassed = Math.max(0, design.zones.length - adjConflicts.length);
+  const adjPassed = Math.max(0, activeZones.length - adjConflicts.length);
   const adjFailed = adjConflicts.length;
 
   for (const c of adjConflicts) {
@@ -664,27 +702,109 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     });
   }
 
-  // 6. Dependency & Resilience (SPOF)
+  // 6. Dependency & Resilience (Multi-Module Capability Entropy & Survival)
   const blockedSet = new Set(egress.blockedHatchIds);
   const disconnectedSet = new Set(egress.disconnectedModuleIds);
   const depGraph = buildDependencyGraph(design, blockedSet, disconnectedSet);
 
-  let resilienceScore = 100;
+  const hasDamagedOrIsolatedMod = design.modules.some((m) => m.damaged || m.isolated);
+  const damagedOrIsolatedCount = design.modules.filter((m) => m.damaged || m.isolated).length;
+
+  const criticalCaps: {
+    key: string;
+    weight: number;
+    hasInModule: (modId: string) => boolean;
+  }[] = [
+    {
+      key: 'sleep',
+      weight: 0.24,
+      hasInModule: (modId) => activeZones.some((z) => z.moduleId === modId && z.type === 'sleep'),
+    },
+    {
+      key: 'life_support',
+      weight: 0.22,
+      hasInModule: (modId) =>
+        activeZones.some(
+          (z) =>
+            z.moduleId === modId &&
+            z.type === 'life_support' &&
+            (z.supportedCrewRating === undefined || z.supportedCrewRating > 0)
+        ),
+    },
+    {
+      key: 'power',
+      weight: 0.18,
+      hasInModule: (modId) =>
+        activeZones.some(
+          (z) =>
+            z.moduleId === modId &&
+            z.type === 'power' &&
+            (z.powerOutputKw === undefined || z.powerOutputKw > 0)
+        ),
+    },
+    {
+      key: 'medical',
+      weight: 0.14,
+      hasInModule: (modId) => activeZones.some((z) => z.moduleId === modId && z.type === 'medical'),
+    },
+    {
+      key: 'food',
+      weight: 0.12,
+      hasInModule: (modId) => activeZones.some((z) => z.moduleId === modId && z.type === 'food'),
+    },
+    {
+      key: 'external_exit',
+      weight: 0.1,
+      hasInModule: (modId) =>
+        design.hatches.some(
+          (h) =>
+            h.moduleId === modId &&
+            h.kind === 'external_exit' &&
+            h.status === 'open' &&
+            !blockedSet.has(h.id)
+        ),
+    },
+  ];
+
+  let resilienceWeightedSum = 0;
+  for (const fn of criticalCaps) {
+    const hostCount = activeModules.filter((m) => fn.hasInModule(m.id)).length;
+    if (hostCount === 0) {
+      resilienceWeightedSum += 0;
+    } else if (hostCount === 1) {
+      resilienceWeightedSum += fn.weight * (design.modules.length > 1 ? 0.45 : 0.65);
+    } else {
+      resilienceWeightedSum += fn.weight * 1.0;
+    }
+  }
+
+  const structuralSurvivalFactor =
+    design.modules.length > 0
+      ? Math.pow(activeModules.length / design.modules.length, 0.35)
+      : 0;
+
+  let resilienceScore =
+    activeModules.length === 0
+      ? 0
+      : Math.round(
+          Math.max(
+            0,
+            Math.min(100, resilienceWeightedSum * 100 * structuralSurvivalFactor)
+          )
+        );
   let resiliencePassed = 0;
   let resilienceFailed = 0;
-  const hasDamagedOrIsolatedMod = design.modules.some((m) => m.damaged || m.isolated);
+
   if (activeModules.length === 0) {
     resilienceScore = 0;
     resilienceFailed = Math.max(1, design.modules.length);
   } else if (hasDamagedOrIsolatedMod) {
     const spofCount = depGraph.singlePointsOfFailure.length;
     resilienceFailed = Math.max(1, spofCount);
-    resilienceScore = Math.max(15, 45 - spofCount * 10);
   } else if (design.modules.length > 1) {
     const spofCount = depGraph.singlePointsOfFailure.length;
     if (spofCount > 0) {
       resilienceFailed = spofCount;
-      resilienceScore = Math.max(35, 100 - spofCount * 16);
       for (const spof of depGraph.singlePointsOfFailure.slice(0, 3)) {
         issues.push({
           id: `issue-spof-${spof.functionName.replace(/\s+/g, '-').toLowerCase()}`,
@@ -709,58 +829,290 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       resiliencePassed = 1;
     }
   } else {
-    // Single-hull configuration carries inherent single-module dependency
-    resilienceScore = 65;
+    resilienceScore = Math.max(40, Math.min(72, resilienceScore));
   }
 
-  // 7. Life Support & Resources (honest unconfigured handling + active module enforcement!)
-  const hasLifeSupportZone = activeZones.some((z) => z.type === 'life_support');
-  const hasPowerZone = activeZones.some((z) => z.type === 'power');
+  // 7. Life Support, Power Bus & Consumable Endurance (Coupled Physical Subsystems)
+  const activeLsZones = activeZones.filter((z) => z.type === 'life_support');
+  const activePowerZones = activeZones.filter((z) => z.type === 'power');
+  const hasLifeSupportZone = activeLsZones.length > 0;
+  const hasPowerZone = activePowerZones.length > 0;
+  const hazards = design.activeHazards;
+
   const lsMissingInputs: string[] = [];
   if (design.mission.oxygenReserveKg === undefined) lsMissingInputs.push('O₂ reserve (kg)');
   if (design.mission.waterReserveLiters === undefined) lsMissingInputs.push('Water reserve (L)');
   if (design.mission.powerGenerationKw === undefined) lsMissingInputs.push('Power generation (kW)');
 
-  let lifeSupportScore = 70;
-  let lsStatus: CategoryAssessment['status'] = 'partial';
-  if (activeModules.length === 0) {
-    lifeSupportScore = 0;
-    lsStatus = 'fail';
-  } else if (cap.lifeSupportCrewSupported !== null && hasLifeSupportZone) {
-    if (cap.lifeSupportCrewSupported >= crew && hasPowerZone) {
-      lifeSupportScore = 100;
-      lsStatus = lsMissingInputs.length === 0 ? 'pass' : 'partial';
-    } else if (cap.lifeSupportCrewSupported >= crew && !hasPowerZone) {
-      lifeSupportScore = 75;
-      lsStatus = 'caution';
-    } else if (cap.lifeSupportCrewSupported < crew) {
-      lifeSupportScore = Math.max(10, Math.round((cap.lifeSupportCrewSupported / crew) * 75));
-      lsStatus = cap.lifeSupportCrewSupported === 0 ? 'fail' : 'caution';
-      issues.push({
-        id: 'issue-ls-capacity',
-        ruleId: 'CAP-003',
-        category: 'lifeSupportSystems',
-        severity: cap.lifeSupportCrewSupported === 0 ? 'critical' : 'major',
-        title: `Life support rated for ${cap.lifeSupportCrewSupported} / ${crew} crew`,
-        affectedIds: [],
-        affectedLabels: ['Life Support (ECLSS)'],
-        measuredValue: `${cap.lifeSupportCrewSupported} crew`,
-        expectedValue: `${crew} crew`,
-        explanation: 'Active ECLSS capacity is below the mission crew size.',
-        whyItMatters: 'Insufficient atmospheric scrubbing or O₂ capacity cannot sustain the full crew.',
-        recommendedAction: 'Increase ECLSS rating or add a backup Life Support zone.',
-        sourceType: 'project_rule',
-        sourceCitation: 'User-Configured Subsystem Rating',
-        limitations: 'Requires user-entered subsystem rating.',
-        blocking: cap.lifeSupportCrewSupported === 0,
-      });
+  // 7a. Atmosphere / ECLSS + O2 Reserve Endurance
+  let eclssRatio = 0;
+  if (activeModules.length > 0) {
+    if (!hasLifeSupportZone) {
+      eclssRatio = hasDamagedOrIsolatedMod ? 0 : 0.45;
+    } else if (cap.lifeSupportCrewSupported !== null) {
+      eclssRatio = Math.min(1, cap.lifeSupportCrewSupported / crew);
+    } else {
+      eclssRatio = 0.72;
     }
-  } else if (!hasLifeSupportZone) {
-    lifeSupportScore = hasDamagedOrIsolatedMod ? 10 : 55;
-    lsStatus = hasDamagedOrIsolatedMod ? 'fail' : 'not_configured';
   }
 
-  // 8. Environment Preparedness (Distinct Space/Orbit vs Moon vs Mars surface hazards)
+  let o2BridgeCoverage = 1;
+  let o2DaysRemaining: number | null = null;
+  if (
+    design.mission.oxygenReserveKg !== undefined &&
+    design.mission.oxygenConsumptionKgPerCrewDay !== undefined &&
+    design.mission.oxygenConsumptionKgPerCrewDay > 0
+  ) {
+    o2DaysRemaining =
+      design.mission.oxygenReserveKg /
+      (crew * design.mission.oxygenConsumptionKgPerCrewDay);
+    if (hazards?.oxygenLoopFailed) {
+      const emergencyBridgeTargetDays = Math.max(
+        10,
+        Math.min(35, design.mission.durationDays * 0.25)
+      );
+      o2BridgeCoverage = Math.min(1, o2DaysRemaining / emergencyBridgeTargetDays);
+    } else {
+      o2BridgeCoverage = Math.min(
+        1,
+        o2DaysRemaining / Math.max(1, design.mission.durationDays)
+      );
+    }
+  }
+
+  let atmoIndex = eclssRatio;
+  if (hazards?.oxygenLoopFailed) {
+    atmoIndex =
+      eclssRatio === 0
+        ? Math.min(0.42, o2BridgeCoverage * 0.25)
+        : Math.min(0.78, eclssRatio * 0.5 + o2BridgeCoverage * 0.28);
+    const isZero = eclssRatio === 0 && o2BridgeCoverage < 0.35;
+    issues.push({
+      id: 'issue-ls-o2-loop',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity: isZero ? 'critical' : 'major',
+      title: 'Primary O₂ regeneration loop offline',
+      affectedIds: activeLsZones.map((z) => z.id),
+      affectedLabels: ['Life Support (ECLSS)'],
+      measuredValue:
+        o2DaysRemaining !== null
+          ? `${o2DaysRemaining.toFixed(1)}d reserve (${cap.lifeSupportCrewSupported ?? 0}/${crew} ECLSS)`
+          : `${cap.lifeSupportCrewSupported ?? 0}/${crew} crew ECLSS`,
+      expectedValue: `${crew} crew closed-loop O₂`,
+      explanation:
+        o2DaysRemaining !== null
+          ? `Closed-loop O₂ generation failed; emergency reserves cover ~${o2DaysRemaining.toFixed(1)} days for ${crew} crew.`
+          : 'Closed-loop O₂ generation failed; crew relies on chemical/tank backup.',
+      whyItMatters: 'Crew survival depends on continuous CO₂ scrubbing and oxygen supply.',
+      recommendedAction: 'Switch to backup O₂ canisters / LiOH scrubbers or add redundant ECLSS module.',
+      sourceType: 'project_rule',
+      sourceCitation: 'ECLSS O₂ Loop & Reserve Endurance Model',
+      limitations: 'Assumes steady-state metabolic O₂ consumption rate.',
+      blocking: isZero,
+    });
+  } else if (o2DaysRemaining !== null && o2BridgeCoverage < 0.92) {
+    atmoIndex = eclssRatio * (0.5 + 0.5 * o2BridgeCoverage);
+    issues.push({
+      id: 'issue-ls-o2-reserve',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity: o2BridgeCoverage < 0.6 ? 'major' : 'moderate',
+      title: `O₂ reserve short for ${crew} crew · ${design.mission.durationDays}d`,
+      affectedIds: [],
+      affectedLabels: ['O₂ Reserves'],
+      measuredValue: `${o2DaysRemaining.toFixed(1)} days`,
+      expectedValue: `${design.mission.durationDays} days`,
+      explanation: `Configured oxygen reserves (${design.mission.oxygenReserveKg} kg) last ~${o2DaysRemaining.toFixed(1)} days at ${crew} crew consumption, below the ${design.mission.durationDays}-day target.`,
+      whyItMatters: 'Increased crew size or extended mission duration depletes contingency O₂ buffers early.',
+      recommendedAction: 'Increase O₂ reserve mass or reduce mission duration/crew overlap.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Crew Metabolic Oxygen Balance',
+      limitations: 'Deterministic tank depletion calculation.',
+      blocking: false,
+    });
+  }
+
+  if (activeModules.length > 0 && cap.lifeSupportCrewSupported !== null && hasLifeSupportZone && cap.lifeSupportCrewSupported < crew && !hazards?.oxygenLoopFailed) {
+    issues.push({
+      id: 'issue-ls-capacity',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity: cap.lifeSupportCrewSupported === 0 ? 'critical' : 'major',
+      title: `Life support rated for ${cap.lifeSupportCrewSupported} / ${crew} crew`,
+      affectedIds: [],
+      affectedLabels: ['Life Support (ECLSS)'],
+      measuredValue: `${cap.lifeSupportCrewSupported} crew`,
+      expectedValue: `${crew} crew`,
+      explanation: 'Active ECLSS capacity is below the mission crew size.',
+      whyItMatters: 'Insufficient atmospheric scrubbing or O₂ capacity cannot sustain the full crew.',
+      recommendedAction: 'Increase ECLSS rating or add a backup Life Support zone.',
+      sourceType: 'project_rule',
+      sourceCitation: 'User-Configured Subsystem Rating',
+      limitations: 'Requires user-entered subsystem rating.',
+      blocking: cap.lifeSupportCrewSupported === 0,
+    });
+  } else if (activeModules.length > 0 && !hasLifeSupportZone && hasDamagedOrIsolatedMod) {
+    issues.push({
+      id: 'issue-ls-lost-module',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity: 'critical',
+      title: 'All active ECLSS life support lost in isolated module',
+      affectedIds: [],
+      affectedLabels: ['Life Support (ECLSS)'],
+      measuredValue: '0 active ECLSS bays',
+      expectedValue: `>= ${crew} crew capacity`,
+      explanation: 'The module containing the habitat Life Support (ECLSS) rack was lost or sealed off.',
+      whyItMatters: 'Surviving compartments have no active CO₂ scrubbing or atmospheric revitalization.',
+      recommendedAction: 'Install a redundant ECLSS rack in another module.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Active Module ECLSS Availability',
+      limitations: 'Topological subsystem presence check.',
+      blocking: true,
+    });
+  }
+
+  // 7b. Power Generation, Load Demand & Battery Endurance
+  const requiredLoadKw = design.mission.powerLoadKw ?? crew * 1.6;
+  const activePowerKw = !hasPowerZone
+    ? 0
+    : activePowerZones.reduce((sum, z) => {
+        if (z.powerOutputKw !== undefined) return sum + Math.max(0, z.powerOutputKw);
+        return sum + (design.mission.powerGenerationKw ?? crew * 2.0) / activePowerZones.length;
+      }, 0);
+  const powerRatio =
+    requiredLoadKw > 0 ? Math.min(1, activePowerKw / requiredLoadKw) : activePowerKw > 0 ? 1 : 0;
+
+  const batteryHours =
+    requiredLoadKw > 0 && design.mission.batteryReserveKwh !== undefined
+      ? design.mission.batteryReserveKwh / requiredLoadKw
+      : 10;
+  const targetBatteryBridgeHours =
+    design.mission.environment === 'moon'
+      ? 120
+      : design.mission.environment === 'mars'
+      ? 48
+      : 12;
+  const batteryCoverage = Math.min(1, batteryHours / targetBatteryBridgeHours);
+
+  let powerIndex = 0;
+  if (activeModules.length > 0) {
+    if (!hasPowerZone) {
+      powerIndex = hasDamagedOrIsolatedMod ? 0 : 0.4;
+    } else if (hazards?.powerBusFailed) {
+      powerIndex = Math.min(0.72, powerRatio * 0.65 + batteryCoverage * 0.35);
+    } else {
+      powerIndex = powerRatio * 0.85 + batteryCoverage * 0.15;
+    }
+  }
+
+  if (activeModules.length > 0 && (hazards?.powerBusFailed || (hasPowerZone && powerRatio < 0.95) || (!hasPowerZone && hasDamagedOrIsolatedMod))) {
+    const severity: ValidationIssue['severity'] =
+      activePowerKw <= 0 && (!hazards?.powerBusFailed || batteryCoverage < 0.25)
+        ? 'critical'
+        : powerRatio < 0.5
+        ? 'major'
+        : 'moderate';
+    issues.push({
+      id: 'issue-ls-power-deficit',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity,
+      title:
+        activePowerKw <= 0
+          ? 'Primary Power Bus Offline (Battery / Load-Shedding Mode)'
+          : `Power deficit (${activePowerKw.toFixed(1)} / ${requiredLoadKw.toFixed(1)} kW)`,
+      affectedIds: activePowerZones.map((z) => z.id),
+      affectedLabels: ['Power Distribution'],
+      measuredValue: `${activePowerKw.toFixed(1)} kW (${batteryHours.toFixed(1)}h battery)`,
+      expectedValue: `${requiredLoadKw.toFixed(1)} kW continuous load`,
+      explanation: `Active electrical bus supplies ${activePowerKw.toFixed(1)} kW against ${requiredLoadKw.toFixed(1)} kW habitat demand.`,
+      whyItMatters: 'ECLSS scrubbers, thermal loops, and medical equipment require uninterrupted bus power.',
+      recommendedAction: 'Engage emergency load-shedding / fuel-cell backup or distribute redundant power bays across modules.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Power Bus Supply vs Load Balance',
+      limitations: 'Steady-state kW bus balance and battery hours estimate.',
+      blocking: severity === 'critical',
+    });
+  }
+
+  // 7c. Potable Water & Closed-Loop Recovery
+  const waterEff = hazards?.waterLoopFailed ? hazards.waterLoopEfficiency ?? 0 : 0.9;
+  let waterCoverage = 1;
+  let waterDaysRemaining: number | null = null;
+  if (
+    design.mission.waterReserveLiters !== undefined &&
+    design.mission.waterConsumptionLitersPerCrewDay !== undefined &&
+    design.mission.waterConsumptionLitersPerCrewDay > 0
+  ) {
+    const netLossPerCrewDay = Math.max(
+      0.08,
+      design.mission.waterConsumptionLitersPerCrewDay * (1 - waterEff)
+    );
+    waterDaysRemaining = design.mission.waterReserveLiters / (crew * netLossPerCrewDay);
+    waterCoverage = Math.min(
+      1,
+      waterDaysRemaining / Math.max(1, design.mission.durationDays)
+    );
+  }
+
+  const waterIndex =
+    activeModules.length === 0
+      ? 0
+      : hazards?.waterLoopFailed
+      ? Math.min(0.68, waterCoverage * 0.85 + (waterEff > 0 ? 0.15 : 0))
+      : 0.25 + 0.75 * waterCoverage;
+
+  if (activeModules.length > 0 && (hazards?.waterLoopFailed || waterCoverage < 0.85)) {
+    const sev: ValidationIssue['severity'] =
+      waterCoverage < 0.2 ? 'critical' : waterCoverage < 0.65 || hazards?.waterLoopFailed ? 'major' : 'moderate';
+    issues.push({
+      id: 'issue-ls-water',
+      ruleId: 'CAP-003',
+      category: 'lifeSupportSystems',
+      severity: sev,
+      title: hazards?.waterLoopFailed
+        ? 'Water Recycling Loop Offline / Leaking'
+        : `Potable water margin low (${waterDaysRemaining?.toFixed(1) ?? '?'}d)`,
+      affectedIds: [],
+      affectedLabels: ['Water Recovery Loop'],
+      measuredValue:
+        waterDaysRemaining !== null
+          ? `${waterDaysRemaining.toFixed(1)}d (${Math.round(waterEff * 100)}% recovery)`
+          : `${Math.round(waterEff * 100)}% recovery`,
+      expectedValue: `${design.mission.durationDays}d endurance`,
+      explanation:
+        waterDaysRemaining !== null
+          ? `At ${Math.round(waterEff * 100)}% water recovery, ${design.mission.waterReserveLiters} L lasts ~${waterDaysRemaining.toFixed(1)} days for ${crew} crew (mission ${design.mission.durationDays}d).`
+          : 'Water recovery loop failed, accelerating potable reserve depletion.',
+      whyItMatters: 'Crew hydration, hygiene, and O₂ electrolysis depend on continuous water recovery.',
+      recommendedAction: 'Engage water rationing & condensate capture or increase potable water reserve.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Closed-Loop Water Mass Balance',
+      limitations: 'Deterministic recovery efficiency balance.',
+      blocking: sev === 'critical',
+    });
+  }
+
+  let lifeSupportScore = 0;
+  let lsStatus: CategoryAssessment['status'] = 'fail';
+  if (activeModules.length > 0) {
+    lifeSupportScore = Math.max(
+      0,
+      Math.min(100, Math.round((atmoIndex * 0.42 + powerIndex * 0.34 + waterIndex * 0.24) * 100))
+    );
+    lsStatus =
+      lifeSupportScore < 45
+        ? 'fail'
+        : lifeSupportScore < 80 || hazards?.oxygenLoopFailed || hazards?.powerBusFailed || hazards?.waterLoopFailed
+        ? 'caution'
+        : lsMissingInputs.length > 0 || !hasLifeSupportZone
+        ? 'partial'
+        : 'pass';
+  }
+
+  // 8. Environment Preparedness (Distinct Orbit vs Moon vs Mars + Radiation Storm Physics)
   let envScore = 100;
   let envPassed = 0;
   let envFailed = 0;
@@ -768,10 +1120,9 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   const envNotModelled: string[] = ['Radiation dose transport (mSv)', 'Thermal radiator heat balance (W)'];
 
   if (design.mission.environment === 'orbit') {
-    // Space / Orbit: Dual-egress return capability + power bus for >60d orbital stays
     if (crew >= 3 && egress.reachableExitCount < 2) {
       envFailed++;
-      envScore -= 28;
+      envScore -= 26;
       issues.push({
         id: 'issue-env-orb-egress',
         ruleId: 'ENV-ORB-01',
@@ -832,11 +1183,10 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       envPassed++;
     }
   } else {
-    // Surface Habitats (Moon & Mars): EVA Airlock + Surface Dust Isolation + Surface Power Buffer
     const airlocks = activeZones.filter((z) => z.type === 'airlock');
     if (airlocks.length === 0) {
       envFailed++;
-      envScore -= 45;
+      envScore -= 42;
       const targetMod = activeModules[0];
       const spot = targetMod
         ? findValidPlacementInModule(design, targetMod.id, 2.2, 2.0, 2.3)
@@ -873,7 +1223,6 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       });
     } else {
       envPassed++;
-      // Check surface dust isolation from airlock to clean zones (sleep / food / medical)
       const cleanZones = activeZones.filter(
         (z) => z.type === 'sleep' || z.type === 'food' || z.type === 'medical'
       );
@@ -891,7 +1240,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
           if (edgeDist < minBuffer) {
             dustBreachFound = true;
             envFailed++;
-            envScore -= 20;
+            envScore -= 18;
             const ruleId = design.mission.environment === 'moon' ? 'ENV-MOON-01' : 'ENV-MARS-01';
             issues.push({
               id: `issue-env-dust-${al.id}-${cz.id}`,
@@ -966,31 +1315,58 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     }
   }
 
-  if (design.mission.durationDays >= t.requireRadiationShelterDays || design.mission.environment !== 'orbit') {
-    if (!activeZoneTypes.has('radiation_shelter')) {
+  // 8b. Radiation Storm Shelter Presence, Crew Sizing & Active Solar Particle Event Response
+  const activeShelters = activeZones.filter((z) => z.type === 'radiation_shelter');
+  const stormReinforced = Boolean(hazards?.stormShelterReinforced && activeModules.length > 0);
+  const rawShelterCap = activeShelters.reduce(
+    (sum, z) => sum + Math.max(1, Math.floor((z.length * z.width) / 0.65)),
+    0
+  );
+  const shelterCrewCap = stormReinforced ? Math.max(crew, rawShelterCap) : rawShelterCap;
+  const hasAnyStormShelter = activeShelters.length > 0 || stormReinforced;
+  const shelterCoverage = !hasAnyStormShelter ? 0 : Math.min(1, shelterCrewCap / crew);
+  const stormActive = Boolean(hazards?.radiationStormActive);
+
+  if (
+    design.mission.durationDays >= t.requireRadiationShelterDays ||
+    design.mission.environment !== 'orbit' ||
+    stormActive
+  ) {
+    if (!hasAnyStormShelter) {
       envFailed++;
-      envScore -= design.mission.environment !== 'orbit' || design.mission.durationDays >= 120 ? 45 : 30;
+      const penalty = stormActive
+        ? 72
+        : design.mission.environment !== 'orbit' || design.mission.durationDays >= 120
+        ? 42
+        : 28;
+      envScore -= penalty;
       const targetMod = activeModules[0];
       const spot = targetMod
         ? findValidPlacementInModule(design, targetMod.id, 2.0, 1.8, 2.2)
         : null;
       issues.push({
-        id: 'issue-env-shelter',
+        id: stormActive ? 'issue-env-storm-unshielded' : 'issue-env-shelter',
         ruleId: 'ENV-002',
         category: 'environmentPreparedness',
-        severity: design.mission.durationDays >= 120 ? 'major' : 'moderate',
-        title: 'No designated Radiation Storm Shelter',
+        severity: stormActive ? 'critical' : design.mission.durationDays >= 120 ? 'major' : 'moderate',
+        title: stormActive
+          ? 'Unshielded Crew During Active Radiation Storm'
+          : 'No designated Radiation Storm Shelter',
         affectedIds: [],
         affectedLabels: ['Radiation Shelter'],
         measuredValue: '0 shelters',
-        expectedValue: `>= 1 shelter (${design.mission.durationDays}d ${design.mission.environment})`,
-        explanation: `This ${design.mission.durationDays}-day ${design.mission.environment} mission lacks a dedicated radiation-shielded storm shelter for solar particle events.`,
+        expectedValue: `>= ${crew}-crew shelter`,
+        explanation: stormActive
+          ? `An active Solar Particle Event hits this ${design.mission.environment} habitat with zero active radiation shelter capacity.`
+          : `This ${design.mission.durationDays}-day ${design.mission.environment} mission lacks a dedicated radiation-shielded storm shelter for solar particle events.`,
         whyItMatters: 'Deep-space, lunar, and Martian crews require water/polyethylene-shielded shelter volume during solar radiation storms.',
-        recommendedAction: 'Add a Radiation Shelter zone from "More" in the bottom zone tray.',
+        recommendedAction: stormActive
+          ? 'Convert central stowage / water-wall bay into an emergency radiation refuge or add a Radiation Shelter.'
+          : 'Add a Radiation Shelter zone from "More" in the bottom zone tray.',
         sourceType: 'project_rule',
         sourceCitation: 'Qualitative SPE Shelter Readiness Check',
         limitations: 'Qualitative shelter presence & capacity check; radiation dose (mSv) transport is not calculated.',
-        blocking: false,
+        blocking: stormActive,
         fix:
           targetMod && spot
             ? {
@@ -1001,18 +1377,54 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
               }
             : undefined,
       });
+    } else if (shelterCrewCap < crew) {
+      envFailed++;
+      const deficitRatio = 1 - shelterCoverage;
+      envScore -= stormActive
+        ? Math.round(14 + deficitRatio * 48)
+        : Math.round(6 + deficitRatio * 18);
+      issues.push({
+        id: 'issue-env-shelter-undersized',
+        ruleId: 'ENV-002',
+        category: 'environmentPreparedness',
+        severity: stormActive && shelterCoverage < 0.6 ? 'critical' : stormActive ? 'major' : 'moderate',
+        title: stormActive
+          ? `Radiation Shelter Overcrowded During Storm (${shelterCrewCap} / ${crew} crew)`
+          : `Radiation Shelter undersized (${shelterCrewCap} / ${crew} crew)`,
+        affectedIds: activeShelters.map((s) => s.id),
+        affectedLabels: activeShelters.map((s) => s.name),
+        measuredValue: `${shelterCrewCap} crew refuge`,
+        expectedValue: `${crew} crew refuge (>= ${(crew * 0.65).toFixed(1)} m²)`,
+        explanation: stormActive
+          ? `During the active radiation storm, shelter capacity only fits ${shelterCrewCap} of ${crew} crew (${crew - shelterCrewCap} exposed without shielded refuge).`
+          : `Shelter footprint supports ~${shelterCrewCap} crew at 0.65 m²/crew, short of ${crew} crew.`,
+        whyItMatters: 'All crew members must fit inside shielded volume simultaneously during Solar Particle Events.',
+        recommendedAction: 'Expand the Radiation Shelter footprint or reinforce adjacent water/cargo storage walls.',
+        sourceType: 'project_rule',
+        sourceCitation: 'SPE Shelter Volume-Per-Crew Sizing Rule',
+        limitations: 'Uses 0.65 m²/crew refuge footprint assumption.',
+        blocking: stormActive && shelterCoverage < 0.6,
+      });
     } else {
+      if (stormActive) {
+        envScore -= 6;
+      }
       envPassed++;
     }
   }
 
-  // Category score calculations (all 7 core zones + berth, workstation, hygiene, medical, and sizing adequacy)
+  // Category score calculations (continuous, responsive across every subsystem)
   const geoScore =
     activeModules.length === 0
       ? 0
       : geometryFailed === 0
       ? 100
-      : Math.max(0, 100 - geometryFailed * 35);
+      : Math.max(
+          0,
+          Math.round(
+            100 * Math.max(0, 1 - (geometryFailed / Math.max(1, activeZones.length)) * 1.35)
+          )
+        );
 
   const corePresentCount = CORE_ZONE_TYPES.filter((zt) => activeZoneTypes.has(zt)).length;
   const sleepRatio = Math.min(1, cap.sleepAvailable / cap.sleepRequired);
@@ -1020,58 +1432,87 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   const hygieneRatio = Math.min(1, cap.hygieneAvailable / cap.hygieneRequired);
   const exerciseRatio = Math.min(1, cap.exerciseAvailable / cap.exerciseRequired);
   const medicalRatio = cap.medicalAvailable >= 1 ? 1 : 0;
-  const equipAdequacy = (workRatio + hygieneRatio + exerciseRatio + medicalRatio) / 4;
-  const sizingPenalty = Math.min(15, undersizedCoreCount * 5);
+
+  const foodTotalArea = activeZones
+    .filter((z) => z.type === 'food')
+    .reduce((sum, z) => sum + z.length * z.width, 0);
+  const foodReqArea = Math.max(1.4, 1.4 + crew * 0.35);
+  const foodRatio = activeZoneTypes.has('food') ? Math.min(1, foodTotalArea / foodReqArea) : 0;
+
+  const storageTotalGross = activeZones
+    .filter((z) => z.type === 'storage')
+    .reduce((sum, z) => sum + z.length * z.width * z.height, 0);
+  const storageReqGross = Math.min(28, Math.max(2.0, crew * Math.max(7, design.mission.durationDays) * 0.011) / 0.72);
+  const storageRatio = activeZoneTypes.has('storage')
+    ? Math.min(1, storageTotalGross / Math.max(1, storageReqGross))
+    : 0;
+
+  const equipAdequacy =
+    (workRatio + hygieneRatio + exerciseRatio + medicalRatio + foodRatio + storageRatio) / 6;
+  const sizingPenalty = Math.min(12, undersizedCoreCount * 3);
 
   const capScore =
     activeModules.length === 0
       ? 0
       : Math.max(
           0,
-          Math.round(
-            sleepRatio * 38 +
-              (corePresentCount / CORE_ZONE_TYPES.length) * 28 +
-              equipAdequacy * 22 +
-              12 -
-              sizingPenalty
+          Math.min(
+            100,
+            Math.round(
+              sleepRatio * 34 +
+                (corePresentCount / CORE_ZONE_TYPES.length) * 24 +
+                equipAdequacy * 32 +
+                10 -
+                sizingPenalty
+            )
           )
         );
 
   const congestionCount = adjConflicts.filter((c) => c.ruleId === 'CON-001').length;
 
+  const activeReachableCount = egress.routeResults.filter((r) => r.isReachable).length;
+  const activeRouteTotal = egress.routeResults.length;
+  const reachableFraction = activeRouteTotal > 0 ? activeReachableCount / activeRouteTotal : 1;
+  const dualEgressNeeded = crew > t.requireDualEgressAboveCrew || activeModules.length > 1;
+  const redundancyPts = dualEgressNeeded ? (egress.reachableExitCount >= 2 ? 20 : 6) : 20;
+  const obstructionPenalty = Math.min(25, egress.obstructions.length * 14);
+  const congestionPenalty = Math.min(15, congestionCount * 7);
+  const partitionPenalty =
+    egress.internalPartitionCount > 1 ? Math.min(34, (egress.internalPartitionCount - 1) * 26) : 0;
+
   const egressScore =
     activeModules.length === 0 || egress.reachableExitCount === 0
       ? 0
-      : unreachableZones.length > 0
-      ? 0
-      : egress.obstructions.length > 0
-      ? Math.max(10, 55 - egress.obstructions.length * 25)
-      : congestionCount > 0
-      ? Math.max(30, 90 - congestionCount * 18)
-      : (crew > t.requireDualEgressAboveCrew || design.modules.length > 1) &&
-        egress.reachableExitCount < 2
-      ? 80
-      : 100;
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              reachableFraction * 65 +
+                redundancyPts +
+                15 -
+                obstructionPenalty -
+                congestionPenalty -
+                partitionPenalty
+            )
+          )
+        );
+
+  const adjTotalPenalty = adjConflicts.reduce((sum, c) => {
+    const deficitRatio = Math.max(
+      0.15,
+      (c.requiredMeters - c.distanceMeters) / Math.max(0.5, c.requiredMeters)
+    );
+    const base = c.severity === 'critical' ? 28 : c.severity === 'major' ? 18 : 11;
+    return sum + base * (0.6 + 0.65 * deficitRatio);
+  }, 0);
 
   const adjScore =
     activeModules.length === 0
       ? 0
       : adjConflicts.length === 0
       ? 100
-      : Math.max(
-          10,
-          100 -
-            adjConflicts.reduce(
-              (s, c) =>
-                s +
-                (c.severity === 'critical'
-                  ? 34
-                  : c.severity === 'major'
-                  ? 24
-                  : 15),
-              0
-            )
-        );
+      : Math.max(5, Math.round(100 - adjTotalPenalty));
 
   const categories: CategoryAssessment[] = [
     {
@@ -1125,7 +1566,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       weight: w.egressRoutes,
       score: egressScore,
       status:
-        unreachableZones.length > 0 || egress.obstructions.length > 0
+        unreachableZones.length > 0 || egress.obstructions.length > 0 || egress.reachableExitCount === 0
           ? 'fail'
           : egressFailed > 0
           ? 'caution'
@@ -1160,8 +1601,10 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       weight: w.lifeSupportSystems,
       score: lifeSupportScore,
       status: lsStatus,
-      checksPassed: cap.lifeSupportCrewSupported && cap.lifeSupportCrewSupported >= crew ? 1 : 0,
-      checksFailed: cap.lifeSupportCrewSupported !== null && cap.lifeSupportCrewSupported < crew ? 1 : 0,
+      checksPassed:
+        (eclssRatio >= 1 ? 1 : 0) + (powerRatio >= 0.95 ? 1 : 0) + (waterCoverage >= 0.85 ? 1 : 0),
+      checksFailed:
+        (eclssRatio < 1 ? 1 : 0) + (powerRatio < 0.95 ? 1 : 0) + (waterCoverage < 0.85 ? 1 : 0),
       missingInputs: lsMissingInputs,
       notModelled: ['Closed-loop Sabatier / urine processor chemistry'],
       evidence: [
@@ -1169,8 +1612,11 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
           ? cap.lifeSupportCrewSupported !== null
             ? `ECLSS rated ${cap.lifeSupportCrewSupported}/${crew} crew`
             : 'ECLSS present (rating not configured)'
-          : 'No ECLSS zone placed',
-        hasPowerZone ? 'Power distribution zone present' : 'No Power zone placed',
+          : 'No active ECLSS zone',
+        `Power bus: ${activePowerKw.toFixed(1)} / ${requiredLoadKw.toFixed(1)} kW`,
+        waterDaysRemaining !== null
+          ? `Water endurance: ${waterDaysRemaining.toFixed(1)}d (${Math.round(waterEff * 100)}% loop)`
+          : 'Water reserve not configured',
       ],
     },
     {
@@ -1194,7 +1640,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
         activeModules.length === 0
           ? ['All habitat modules compromised or detached.']
           : hasDamagedOrIsolatedMod
-          ? ['Station operating in degraded single-module / isolated state after failure.']
+          ? [`${activeModules.length}/${design.modules.length} module(s) active after incident.`]
           : design.modules.length <= 1
           ? ['Single-module layout: all functions share one hull.']
           : depGraph.singlePointsOfFailure.length === 0
@@ -1206,53 +1652,118 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       label: 'Environment Preparedness',
       weight: w.environmentPreparedness,
       score: activeModules.length === 0 ? 0 : Math.max(0, envScore),
-      status: activeModules.length === 0 ? 'fail' : envFailed > 0 ? 'caution' : 'pass',
+      status:
+        activeModules.length === 0 || (stormActive && shelterCoverage < 0.6)
+          ? 'fail'
+          : envFailed > 0
+          ? 'caution'
+          : 'pass',
       checksPassed: envPassed,
       checksFailed: envFailed,
       missingInputs: envMissing,
       notModelled: envNotModelled,
       evidence: [
         `Environment: ${design.mission.environment.toUpperCase()}`,
-        'Radiation shelter evaluated qualitatively only.',
+        hasAnyStormShelter
+          ? `Storm shelter capacity: ${shelterCrewCap}/${crew} crew${stormActive ? ' (ACTIVE SPE)' : ''}`
+          : 'No active radiation storm shelter',
       ],
     },
   ];
 
   const totalWeight = categories.reduce((s, c) => s + c.weight, 0) || 100;
-  const uncappedScore = Math.round(
-    categories.reduce((s, c) => s + c.score * c.weight, 0) / totalWeight
-  );
+  const uncappedRaw = categories.reduce((s, c) => s + c.score * c.weight, 0) / totalWeight;
+  const uncappedScore = Math.round(uncappedRaw);
 
   const criticalIssues = issues.filter((i) => i.severity === 'critical');
   const majorIssues = issues.filter((i) => i.severity === 'major');
-  const scoreCappedByCritical = criticalIssues.length > 0;
   const hasCollisions = overlappingZoneIds.size > 0 || outOfBoundsZoneIds.size > 0;
-  // Hard-fail rule: total module loss -> 0%, zero exits -> <= 15%, overlap/out-of-bounds -> <= 25%, critical failures -> <= 45%, severe multi-major -> <= 74%
-  const overallScore =
-    activeModules.length === 0
-      ? 0
-      : egress.reachableExitCount === 0
-      ? Math.min(uncappedScore, 15)
-      : hasCollisions
-      ? Math.min(uncappedScore, 25)
-      : scoreCappedByCritical
-      ? Math.min(uncappedScore, 45)
-      : majorIssues.length >= 2 || congestionCount >= 2
-      ? Math.min(uncappedScore, 74)
-      : uncappedScore;
+
+  // Risk-Informed Non-Linear Coupling & Continuous Physical Deficit Aggregation
+  let overallScore: number;
+  if (activeModules.length === 0) {
+    overallScore = 0;
+  } else if (egress.reachableExitCount === 0) {
+    overallScore = Math.round(Math.min(18, Math.max(4, uncappedRaw * 0.22)));
+  } else if (hasCollisions) {
+    const invalidCount = overlappingZoneIds.size + outOfBoundsZoneIds.size;
+    const collisionCap = Math.max(14, 36 - invalidCount * 6);
+    overallScore = Math.round(Math.min(collisionCap, uncappedRaw * 0.48));
+  } else {
+    const clampedEnv = Math.max(0, envScore);
+    const minCriticalDomain = Math.min(
+      spaceScore,
+      capScore,
+      egressScore,
+      lifeSupportScore,
+      clampedEnv
+    );
+    // Weighted arithmetic-geometric bottleneck coupling
+    const coupledBase =
+      0.72 * uncappedRaw +
+      0.28 * Math.sqrt(Math.max(0, uncappedRaw * Math.max(5, minCriticalDomain)));
+
+    // Continuous physical deficit deductions (proportional to failure magnitude)
+    const sleepDeficitFrac = Math.max(0, (cap.sleepRequired - cap.sleepAvailable) / cap.sleepRequired);
+    const sleepDeficitPenalty = 16 * Math.pow(sleepDeficitFrac, 0.85);
+
+    const trappedFrac =
+      activeRouteTotal > 0 ? unreachableZones.length / activeRouteTotal : 0;
+    const trappedPenalty = 22 * trappedFrac;
+
+    const lostModFrac =
+      design.modules.length > 0 ? damagedOrIsolatedCount / design.modules.length : 0;
+    const lostModulePenalty = 12 * lostModFrac;
+
+    const singleExitPenalty = dualEgressNeeded && egress.reachableExitCount < 2 ? 4 : 0;
+    const partitionOverallPenalty =
+      egress.internalPartitionCount > 1 ? Math.min(14, (egress.internalPartitionCount - 1) * 9) : 0;
+
+    let hazardPenalty = 0;
+    if (stormActive) {
+      hazardPenalty += !hasAnyStormShelter ? 18 : 14 * (1 - shelterCoverage) + 4;
+    }
+    if (hazards?.waterLoopFailed) {
+      hazardPenalty += 10 * (1 - waterCoverage);
+    }
+    if (hazards?.oxygenLoopFailed) {
+      hazardPenalty += 14 * (1 - atmoIndex);
+    }
+    if (hazards?.powerBusFailed) {
+      hazardPenalty += 12 * (1 - powerRatio);
+    }
+
+    overallScore = Math.max(
+      0,
+      Math.min(
+        100,
+        Math.round(
+          coupledBase -
+            sleepDeficitPenalty -
+            trappedPenalty -
+            lostModulePenalty -
+            singleExitPenalty -
+            partitionOverallPenalty -
+            hazardPenalty
+        )
+      )
+    );
+  }
+
+  const scoreCappedByCritical = criticalIssues.length > 0 && overallScore < uncappedScore;
 
   const status: ScoreSummary['status'] =
-    criticalIssues.length > 0
+    criticalIssues.length > 0 || overallScore < 55
       ? 'Critical'
       : majorIssues.length > 0 || overallScore < 85
       ? 'Caution'
       : 'Optimal';
 
   const normalOpsScore = Math.round(
-    (spaceScore * 0.25 + capScore * 0.3 + geoScore * 0.25 + adjScore * 0.2)
+    spaceScore * 0.25 + capScore * 0.3 + geoScore * 0.25 + adjScore * 0.2
   );
   const emergencyResilienceScore = Math.round(
-    (egressScore * 0.55 + resilienceScore * 0.3 + Math.max(0, envScore) * 0.15)
+    egressScore * 0.55 + resilienceScore * 0.3 + Math.max(0, envScore) * 0.15
   );
 
   // Assessment coverage calculation (honest accounting!)

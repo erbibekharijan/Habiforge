@@ -157,7 +157,10 @@ interface HabitatStoreState {
   loadSnapshot: (snapshotId: string) => void;
   deleteSnapshot: (snapshotId: string) => void;
   setActiveComparisonPair: (patch: Partial<{ leftId: string; rightId: string; viewMode: '2d' | '3d' }>) => void;
-  saveComparison: (entry: Omit<SavedComparison, 'id' | 'createdAt'>) => void;
+  saveComparison: (
+    entry: Omit<SavedComparison, 'id' | 'createdAt'>,
+    options?: { replaceId?: string }
+  ) => { comparison: SavedComparison; action: 'created' | 'replaced' | 'unchanged' };
   deleteComparison: (comparisonId: string) => void;
   loadComparisonIntoView: (comparisonId: string) => void;
   importDesignJson: (rawJson: string) => { ok: boolean; error?: string };
@@ -327,6 +330,78 @@ function computePositionForSide(
     case 'back':
       return { x: anchor.x, z: Number((anchor.z - anchor.width / 2 - mod.width / 2 - gap).toFixed(2)) };
   }
+}
+
+export function getDesignFeatureFingerprint(design: HabitatDesign): string {
+  const normalized = {
+    mission: {
+      crewSize: design.mission.crewSize,
+      durationDays: design.mission.durationDays,
+      environment: design.mission.environment,
+      shape: design.mission.shape,
+      priority: design.mission.priority,
+      oxygenReserveKg: design.mission.oxygenReserveKg ?? null,
+      waterReserveLiters: design.mission.waterReserveLiters ?? null,
+      powerGenerationKw: design.mission.powerGenerationKw ?? null,
+      batteryReserveKwh: design.mission.batteryReserveKwh ?? null,
+      powerLoadKw: design.mission.powerLoadKw ?? null,
+    },
+    modules: [...design.modules]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((m) => ({
+        name: m.name,
+        shape: m.shape,
+        length: Number(m.length.toFixed(2)),
+        width: Number(m.width.toFixed(2)),
+        height: Number(m.height.toFixed(2)),
+        x: Number(m.x.toFixed(2)),
+        y: Number(m.y.toFixed(2)),
+        z: Number(m.z.toFixed(2)),
+        isolated: Boolean(m.isolated),
+        damaged: Boolean(m.damaged),
+      })),
+    zones: [...design.zones]
+      .sort((a, b) => `${a.moduleId}:${a.type}:${a.name}`.localeCompare(`${b.moduleId}:${b.type}:${b.name}`))
+      .map((z) => ({
+        moduleId: z.moduleId,
+        type: z.type,
+        name: z.name,
+        x: Number(z.x.toFixed(2)),
+        y: Number(z.y.toFixed(2)),
+        z: Number(z.z.toFixed(2)),
+        length: Number(z.length.toFixed(2)),
+        width: Number(z.width.toFixed(2)),
+        height: Number(z.height.toFixed(2)),
+        rotationDeg: z.rotationDeg,
+        berthConfig: z.berthConfig ?? null,
+        workstations: z.workstations ?? null,
+        exerciseStations: z.exerciseStations ?? null,
+        hygieneUnits: z.hygieneUnits ?? null,
+        medicalPositions: z.medicalPositions ?? null,
+        supportedCrewRating: z.supportedCrewRating ?? null,
+        powerOutputKw: z.powerOutputKw ?? null,
+      })),
+    hatches: [...design.hatches]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((h) => ({
+        moduleId: h.moduleId,
+        kind: h.kind,
+        wall: h.wall,
+        offset: Number(h.offset.toFixed(2)),
+        status: h.status,
+      })),
+    connections: [...design.connections]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((c) => ({
+        fromModuleId: c.fromModuleId,
+        toModuleId: c.toModuleId,
+        status: c.status,
+        tunnelLength: Number(c.tunnelLength.toFixed(2)),
+      })),
+    ruleProfileId: design.ruleProfile.id,
+    activeHazards: design.activeHazards ?? null,
+  };
+  return JSON.stringify(normalized);
 }
 
 const initialDesign = loadInitialDesign();
@@ -1012,19 +1087,75 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
         activeComparisonPair: { ...state.activeComparisonPair, ...patch },
       })),
 
-    saveComparison: (entry) => {
+    saveComparison: (entry, options) => {
+      const existingList = get().savedComparisons;
+      const cleanName = entry.name.trim() || `${entry.leftLabel} vs ${entry.rightLabel}`;
+      const nowIso = new Date().toISOString();
+
+      if (options?.replaceId) {
+        const target = existingList.find((c) => c.id === options.replaceId);
+        if (target) {
+          const updated: SavedComparison = {
+            ...target,
+            ...entry,
+            id: target.id,
+            name: cleanName,
+            createdAt: nowIso,
+          };
+          const next = [updated, ...existingList.filter((c) => c.id !== target.id)];
+          persistComparisons(next);
+          set({
+            savedComparisons: next,
+            toastMessage: { text: `Updated "${updated.name}" in Saved tab.`, tone: 'success' },
+          });
+          return { comparison: updated, action: 'replaced' };
+        }
+      }
+
+      // Guard against duplicate spam if exact same pair & exact same habitat features already saved
+      const identical = existingList.find(
+        (c) =>
+          c.leftLabel.trim().toLowerCase() === entry.leftLabel.trim().toLowerCase() &&
+          c.rightLabel.trim().toLowerCase() === entry.rightLabel.trim().toLowerCase() &&
+          Boolean(entry.leftFingerprint) &&
+          c.leftFingerprint === entry.leftFingerprint &&
+          c.rightFingerprint === entry.rightFingerprint &&
+          c.viewMode === entry.viewMode
+      );
+
+      if (identical) {
+        const refreshed: SavedComparison = {
+          ...identical,
+          ...entry,
+          id: identical.id,
+          name: cleanName,
+          createdAt: nowIso,
+        };
+        const next = [refreshed, ...existingList.filter((c) => c.id !== identical.id)];
+        persistComparisons(next);
+        set({
+          savedComparisons: next,
+          toastMessage: {
+            text: `Already saved in Saved tab — updated existing entry (no duplicate).`,
+            tone: 'info',
+          },
+        });
+        return { comparison: refreshed, action: 'unchanged' };
+      }
+
       const item: SavedComparison = {
         ...entry,
         id: `cmp-${Date.now().toString(36)}`,
-        name: entry.name.trim() || `${entry.leftLabel} vs ${entry.rightLabel}`,
-        createdAt: new Date().toISOString(),
+        name: cleanName,
+        createdAt: nowIso,
       };
-      const next = [item, ...get().savedComparisons];
+      const next = [item, ...existingList];
       persistComparisons(next);
       set({
         savedComparisons: next,
-        toastMessage: { text: `Saved comparison "${item.name}".`, tone: 'success' },
+        toastMessage: { text: `Saved "${item.name}" to Saved tab.`, tone: 'success' },
       });
+      return { comparison: item, action: 'created' };
     },
 
     deleteComparison: (comparisonId) => {
