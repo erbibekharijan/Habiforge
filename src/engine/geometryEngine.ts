@@ -1,290 +1,329 @@
-import { HabitatModule, Hatch, Zone } from '../types/habitat';
+import {
+  HabitatDesign,
+  HatchSpec,
+  ModuleSpec,
+  ZoneSpec,
+} from '@/src/types/habitat';
 
-export interface Box2D {
+export interface BoxBounds2D {
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
 }
 
-export interface ModuleEnvelope {
-  halfL: number;
-  halfW: number;
-  maxH: number;
-  deckOffsetY: number;
-  radius?: number;
+export interface BoxBounds3D extends BoxBounds2D {
+  minY: number;
+  maxY: number;
 }
 
-export interface ZoneCollision {
-  a: Zone;
-  b: Zone;
-  overlapArea: number;
-}
-
-export interface BoundaryViolation {
-  zone: Zone;
-  reason: string;
-}
-
-export interface HatchObstruction {
-  hatch: Hatch;
-  zone: Zone;
-  clearanceBox: Box2D;
-}
-
-export function getEffectiveFootprint(zone: Pick<Zone, 'length' | 'width' | 'rotationDeg'>): {
-  effLen: number;
-  effWid: number;
+export function getEffectiveDimensions(zone: ZoneSpec): {
+  effLength: number;
+  effWidth: number;
+  effHeight: number;
 } {
-  const swapped = zone.rotationDeg === 90 || zone.rotationDeg === 270;
+  const rotated = zone.rotationDeg === 90 || zone.rotationDeg === 270;
   return {
-    effLen: swapped ? zone.width : zone.length,
-    effWid: swapped ? zone.length : zone.width,
+    effLength: rotated ? zone.width : zone.length,
+    effWidth: rotated ? zone.length : zone.width,
+    effHeight: zone.height,
   };
-}
-
-export function getZoneBox2D(zone: Zone): Box2D {
-  const { effLen, effWid } = getEffectiveFootprint(zone);
-  return {
-    minX: zone.x - effLen / 2,
-    maxX: zone.x + effLen / 2,
-    minZ: zone.z - effWid / 2,
-    maxZ: zone.z + effWid / 2,
-  };
-}
-
-export function getModuleUsableEnvelope(mod: HabitatModule): ModuleEnvelope {
-  if (mod.shape === 'cylindrical') {
-    const radius = Math.min(mod.width, mod.height) / 2;
-    const deckOffsetY = -radius * 0.35;
-    const halfW = Math.sqrt(Math.max(0, radius * radius - deckOffsetY * deckOffsetY));
-    const maxH = radius - deckOffsetY;
-    return {
-      halfL: mod.length / 2,
-      halfW,
-      maxH,
-      deckOffsetY,
-      radius,
-    };
-  }
-  if (mod.shape === 'spherical') {
-    const radius = Math.min(mod.length, mod.width, mod.height) / 2;
-    const deckOffsetY = -radius * 0.3;
-    const span = Math.sqrt(Math.max(0, radius * radius - deckOffsetY * deckOffsetY));
-    const maxH = radius - deckOffsetY;
-    return {
-      halfL: span,
-      halfW: span,
-      maxH,
-      deckOffsetY,
-      radius,
-    };
-  }
-  return {
-    halfL: mod.length / 2,
-    halfW: mod.width / 2,
-    maxH: mod.height,
-    deckOffsetY: 0,
-  };
-}
-
-export function getModuleGrossVolumeM3(mod: HabitatModule): number {
-  if (mod.shape === 'cylindrical') {
-    const r = Math.min(mod.width, mod.height) / 2;
-    return Math.PI * r * r * mod.length;
-  }
-  if (mod.shape === 'spherical') {
-    const r = Math.min(mod.length, mod.width, mod.height) / 2;
-    return (4 / 3) * Math.PI * r * r * r;
-  }
-  return mod.length * mod.width * mod.height;
 }
 
 /**
- * Automatically orients compartment doorways toward the central interior aisle
- * when positioned near a hull wall.
+ * Determines the inward/aisle-facing orientation (0=+Z, 90=+X, 180=-Z, 270=-X)
+ * so compartments backed against a hull wall always open toward the central walkway,
+ * while still honoring explicit manual zone.rotationDeg offsets.
  */
-export function computeSmartCompartmentFacingDeg(zone: Zone, mod: HabitatModule): number {
+export function computeSmartCompartmentFacingDeg(
+  zone: ZoneSpec,
+  mod?: ModuleSpec
+): 0 | 90 | 180 | 270 {
+  if (!mod) return zone.rotationDeg;
+  const { effLength, effWidth } = getEffectiveDimensions(zone);
   const env = getModuleUsableEnvelope(mod);
-  const { effLen, effWid } = getEffectiveFootprint(zone);
-  let autoFacing = 0;
 
+  const gapNorth = env.halfWidth + (zone.z - effWidth / 2);
+  const gapSouth = env.halfWidth - (zone.z + effWidth / 2);
+  const gapWest = env.halfLength + (zone.x - effLength / 2);
+  const gapEast = env.halfLength - (zone.x + effLength / 2);
+
+  let baseFacing: 0 | 90 | 180 | 270 = 0;
+  // Near-center rooms default to facing +Z (front cutaway); otherwise face away from nearest wall
+  const minGap = Math.min(gapNorth, gapSouth, gapWest, gapEast);
   if (Math.abs(zone.x) > 0.25 || Math.abs(zone.z) > 0.25) {
-    const gapWest = zone.x - effLen / 2 - -env.halfL;
-    const gapEast = env.halfL - (zone.x + effLen / 2);
-    const gapNorth = zone.z - effWid / 2 - -env.halfW;
-    const gapSouth = env.halfW - (zone.z + effWid / 2);
-
-    const minZGap = Math.min(gapNorth, gapSouth);
-    const maxZGap = Math.max(gapNorth, gapSouth);
-    const minXGap = Math.min(gapWest, gapEast);
-    const maxXGap = Math.max(gapWest, gapEast);
-
-    if (minZGap <= minXGap && minZGap < maxZGap - 0.15) {
-      // Closer to North (-Z) or South (+Z) wall -> face toward Z=0 aisle
-      autoFacing = gapNorth < gapSouth ? 0 : 180;
-    } else if (minXGap < maxXGap - 0.15) {
-      // Closer to West (-X) or East (+X) wall -> face toward X=0 aisle
-      autoFacing = gapWest < gapEast ? 90 : 270;
+    if (gapSouth === minGap && gapSouth < gapNorth - 0.15) {
+      baseFacing = 180;
+    } else if (gapNorth === minGap && gapNorth < gapSouth - 0.15) {
+      baseFacing = 0;
+    } else if (gapWest === minGap && gapWest < gapEast - 0.15) {
+      baseFacing = 90;
+    } else if (gapEast === minGap && gapEast < gapWest - 0.15) {
+      baseFacing = 270;
     }
   }
 
-  return (autoFacing + zone.rotationDeg) % 360;
+  return (((baseFacing + zone.rotationDeg) % 360) as 0 | 90 | 180 | 270);
 }
 
-export function detectZoneCollisions(zones: Zone[]): ZoneCollision[] {
-  const collisions: ZoneCollision[] = [];
-  const tol = 0.03;
+export function getZoneLocalBounds3D(zone: ZoneSpec): BoxBounds3D {
+  const { effLength, effWidth, effHeight } = getEffectiveDimensions(zone);
+  return {
+    minX: zone.x - effLength / 2,
+    maxX: zone.x + effLength / 2,
+    minZ: zone.z - effWidth / 2,
+    maxZ: zone.z + effWidth / 2,
+    minY: zone.y,
+    maxY: zone.y + effHeight,
+  };
+}
 
-  for (let i = 0; i < zones.length; i++) {
-    for (let j = i + 1; j < zones.length; j++) {
-      const a = zones[i];
-      const b = zones[j];
-      if (a.moduleId !== b.moduleId) continue;
+export function getZoneWorldBounds3D(zone: ZoneSpec, mod: ModuleSpec): BoxBounds3D {
+  const local = getZoneLocalBounds3D(zone);
+  return {
+    minX: mod.x + local.minX,
+    maxX: mod.x + local.maxX,
+    minZ: mod.z + local.minZ,
+    maxZ: mod.z + local.maxZ,
+    minY: mod.y + local.minY,
+    maxY: mod.y + local.maxY,
+  };
+}
 
-      const ba = getZoneBox2D(a);
-      const bb = getZoneBox2D(b);
+export function computeModuleGrossVolumeM3(mod: ModuleSpec): number {
+  if (mod.length <= 0 || mod.width <= 0 || mod.height <= 0) return 0;
+  switch (mod.shape) {
+    case 'cylindrical': {
+      const r = Math.min(mod.width, mod.height) / 2;
+      return Math.PI * r * r * mod.length;
+    }
+    case 'spherical': {
+      const r = Math.min(mod.length, mod.width, mod.height) / 2;
+      return (4 / 3) * Math.PI * r * r * r;
+    }
+    case 'rectangular':
+    case 'square':
+    default:
+      return mod.length * mod.width * mod.height;
+  }
+}
 
-      const ox = Math.min(ba.maxX, bb.maxX) - Math.max(ba.minX, bb.minX);
-      const oz = Math.min(ba.maxZ, bb.maxZ) - Math.max(ba.minZ, bb.minZ);
-      const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+export function computeZoneGrossVolumeM3(zone: ZoneSpec): number {
+  if (zone.length <= 0 || zone.width <= 0 || zone.height <= 0) return 0;
+  return zone.length * zone.width * zone.height;
+}
 
-      if (ox > tol && oz > tol && oy > tol) {
-        collisions.push({
-          a,
-          b,
-          overlapArea: Number((ox * oz).toFixed(2)),
-        });
+/**
+ * Returns usable floor half-width (Z) and usable ceiling height (Y from deck=0)
+ * for a given module shape. Cylinders and spheres have curved walls, so usable
+ * floor width is narrower than outer diameter.
+ */
+export function getModuleUsableEnvelope(mod: ModuleSpec): {
+  halfLength: number;
+  halfWidth: number;
+  maxHeight: number;
+  deckOffsetFromCenterY: number;
+} {
+  if (mod.shape === 'cylindrical') {
+    const r = Math.min(mod.width, mod.height) / 2;
+    const deckOffsetFromCenterY = -r * 0.35; // lower utility bay below deck
+    const usableHalfWidth = Math.sqrt(Math.max(0, r * r - deckOffsetFromCenterY * deckOffsetFromCenterY));
+    const maxHeight = r - deckOffsetFromCenterY;
+    return {
+      halfLength: mod.length / 2,
+      halfWidth: Number(usableHalfWidth.toFixed(2)),
+      maxHeight: Number(maxHeight.toFixed(2)),
+      deckOffsetFromCenterY,
+    };
+  }
+  if (mod.shape === 'spherical') {
+    const r = Math.min(mod.length, mod.width, mod.height) / 2;
+    const deckOffsetFromCenterY = -r * 0.3;
+    const usableRadiusAtDeck = Math.sqrt(Math.max(0, r * r - deckOffsetFromCenterY * deckOffsetFromCenterY));
+    return {
+      halfLength: Number(usableRadiusAtDeck.toFixed(2)),
+      halfWidth: Number(usableRadiusAtDeck.toFixed(2)),
+      maxHeight: Number((r - deckOffsetFromCenterY).toFixed(2)),
+      deckOffsetFromCenterY,
+    };
+  }
+  return {
+    halfLength: mod.length / 2,
+    halfWidth: mod.width / 2,
+    maxHeight: mod.height,
+    deckOffsetFromCenterY: -mod.height / 2,
+  };
+}
+
+export function isZoneInsideModule(
+  zone: ZoneSpec,
+  mod: ModuleSpec
+): { valid: boolean; reason?: string } {
+  if (zone.length <= 0 || zone.width <= 0 || zone.height <= 0) {
+    return { valid: false, reason: 'Zone dimensions must be positive.' };
+  }
+  const b = getZoneLocalBounds3D(zone);
+  const env = getModuleUsableEnvelope(mod);
+  const eps = 0.04;
+
+  if (b.minX < -env.halfLength - eps || b.maxX > env.halfLength + eps) {
+    return {
+      valid: false,
+      reason: `Exceeds ${mod.name} X-length boundary (±${env.halfLength.toFixed(1)} m).`,
+    };
+  }
+  if (b.minZ < -env.halfWidth - eps || b.maxZ > env.halfWidth + eps) {
+    return {
+      valid: false,
+      reason: `Exceeds ${mod.name} Z-width boundary (±${env.halfWidth.toFixed(1)} m).`,
+    };
+  }
+  if (b.minY < -eps || b.maxY > env.maxHeight + eps) {
+    return {
+      valid: false,
+      reason: `Exceeds ${mod.name} vertical envelope (0–${env.maxHeight.toFixed(1)} m).`,
+    };
+  }
+
+  // Spherical radial envelope check at zone corners
+  if (mod.shape === 'spherical') {
+    const r = Math.min(mod.length, mod.width, mod.height) / 2;
+    const yMid = env.deckOffsetFromCenterY + (b.minY + b.maxY) * 0.5;
+    const maxAllowedR = Math.sqrt(Math.max(0.2, r * r - yMid * yMid)) + 0.12;
+    const corners = [
+      [b.minX, b.minZ],
+      [b.maxX, b.minZ],
+      [b.minX, b.maxZ],
+      [b.maxX, b.maxZ],
+    ];
+    for (const [cx, cz] of corners) {
+      if (Math.hypot(cx, cz) > maxAllowedR) {
+        return {
+          valid: false,
+          reason: `Corner (${cx.toFixed(1)}, ${cz.toFixed(1)}) extends outside spherical hull radius.`,
+        };
       }
     }
   }
-  return collisions;
+
+  return { valid: true };
 }
 
-export function detectBoundaryViolations(zones: Zone[], mod: HabitatModule): BoundaryViolation[] {
-  const env = getModuleUsableEnvelope(mod);
-  const violations: BoundaryViolation[] = [];
-  const tol = 0.04;
-
-  for (const z of zones) {
-    if (z.moduleId !== mod.id) continue;
-    const box = getZoneBox2D(z);
-
-    if (box.minX < -env.halfL - tol || box.maxX > env.halfL + tol) {
-      violations.push({
-        zone: z,
-        reason: `${z.label} extends past the ${mod.name} X hull wall.`,
-      });
-      continue;
-    }
-
-    if (box.minZ < -env.halfW - tol || box.maxZ > env.halfW + tol) {
-      violations.push({
-        zone: z,
-        reason: `${z.label} extends past the ${mod.name} Z hull wall.`,
-      });
-      continue;
-    }
-
-    if (z.y + z.height > env.maxH + 0.08) {
-      violations.push({
-        zone: z,
-        reason: `${z.label} (${z.height.toFixed(1)}m) exceeds ${mod.name} ceiling height (${env.maxH.toFixed(1)}m).`,
-      });
-      continue;
-    }
-
-    if (mod.shape === 'spherical' && env.radius) {
-      const yMid = env.deckOffsetY + z.height * 0.45;
-      const allowedR = Math.sqrt(Math.max(0, env.radius * env.radius - yMid * yMid)) + 0.12;
-      const corners: Array<[number, number]> = [
-        [box.minX, box.minZ],
-        [box.maxX, box.minZ],
-        [box.minX, box.maxZ],
-        [box.maxX, box.maxZ],
-      ];
-      const exceedsSphere = corners.some(([cx, cz]) => Math.hypot(cx, cz) > allowedR);
-      if (exceedsSphere) {
-        violations.push({
-          zone: z,
-          reason: `${z.label} corner exceeds the curved spherical pressure hull.`,
-        });
-      }
-    }
-  }
-
-  return violations;
+export function boxesOverlap3D(a: BoxBounds3D, b: BoxBounds3D, tolerance = 0.04): boolean {
+  const overlapX = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+  const overlapY = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+  const overlapZ = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+  return overlapX > tolerance && overlapY > tolerance && overlapZ > tolerance;
 }
 
-export function getHatchClearanceBox(
-  hatch: Hatch,
-  mod: HabitatModule,
-  minClearance: number
-): Box2D {
+export function boxesOverlap2D(a: BoxBounds2D, b: BoxBounds2D, tolerance = 0.04): boolean {
+  const overlapX = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+  const overlapZ = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+  return overlapX > tolerance && overlapZ > tolerance;
+}
+
+export function getHatchLocalClearanceBox(
+  hatch: HatchSpec,
+  mod: ModuleSpec,
+  minClearanceOverride?: number
+): BoxBounds2D {
   const env = getModuleUsableEnvelope(mod);
-  const depth = Math.max(hatch.clearanceDepth, minClearance);
+  const depth = Math.max(hatch.clearanceDepth, minClearanceOverride ?? 0);
   const halfW = hatch.width / 2;
-  const off = hatch.offsetAlongWall;
 
-  switch (hatch.wallSide) {
-    case 'north':
-      return {
-        minX: off - halfW,
-        maxX: off + halfW,
-        minZ: -env.halfW,
-        maxZ: -env.halfW + depth,
-      };
-    case 'south':
-      return {
-        minX: off - halfW,
-        maxX: off + halfW,
-        minZ: env.halfW - depth,
-        maxZ: env.halfW,
-      };
+  switch (hatch.wall) {
     case 'west':
       return {
-        minX: -env.halfL,
-        maxX: -env.halfL + depth,
-        minZ: off - halfW,
-        maxZ: off + halfW,
+        minX: -env.halfLength,
+        maxX: -env.halfLength + depth,
+        minZ: hatch.offset - halfW,
+        maxZ: hatch.offset + halfW,
       };
     case 'east':
+      return {
+        minX: env.halfLength - depth,
+        maxX: env.halfLength,
+        minZ: hatch.offset - halfW,
+        maxZ: hatch.offset + halfW,
+      };
+    case 'north':
+      return {
+        minX: hatch.offset - halfW,
+        maxX: hatch.offset + halfW,
+        minZ: -env.halfWidth,
+        maxZ: -env.halfWidth + depth,
+      };
+    case 'south':
     default:
       return {
-        minX: env.halfL - depth,
-        maxX: env.halfL,
-        minZ: off - halfW,
-        maxZ: off + halfW,
+        minX: hatch.offset - halfW,
+        maxX: hatch.offset + halfW,
+        minZ: env.halfWidth - depth,
+        maxZ: env.halfWidth,
       };
   }
 }
 
-export function detectHatchObstructions(
-  hatches: Hatch[],
-  zones: Zone[],
-  mod: HabitatModule,
-  minClearance: number
-): HatchObstruction[] {
-  const obstructions: HatchObstruction[] = [];
-  const tol = 0.05;
+export function getHatchWorldPosition(
+  hatch: HatchSpec,
+  mod: ModuleSpec
+): { x: number; z: number } {
+  const env = getModuleUsableEnvelope(mod);
+  switch (hatch.wall) {
+    case 'west':
+      return { x: mod.x - env.halfLength, z: mod.z + hatch.offset };
+    case 'east':
+      return { x: mod.x + env.halfLength, z: mod.z + hatch.offset };
+    case 'north':
+      return { x: mod.x + hatch.offset, z: mod.z - env.halfWidth };
+    case 'south':
+    default:
+      return { x: mod.x + hatch.offset, z: mod.z + env.halfWidth };
+  }
+}
 
-  for (const hatch of hatches) {
-    if (hatch.moduleId !== mod.id) continue;
-    const cBox = getHatchClearanceBox(hatch, mod, minClearance);
+export function detectHatchObstructions(design: HabitatDesign): {
+  hatchId: string;
+  obstructingZoneIds: string[];
+  obstructingZoneNames: string[];
+}[] {
+  const results: {
+    hatchId: string;
+    obstructingZoneIds: string[];
+    obstructingZoneNames: string[];
+  }[] = [];
 
-    for (const z of zones) {
-      if (z.moduleId !== mod.id) continue;
-      // EVA Airlock is explicitly exempt from blocking external_exit
-      if (z.type === 'airlock' && hatch.kind === 'external_exit') continue;
-
-      const zBox = getZoneBox2D(z);
-      const ox = Math.min(cBox.maxX, zBox.maxX) - Math.max(cBox.minX, zBox.minX);
-      const oz = Math.min(cBox.maxZ, zBox.maxZ) - Math.max(cBox.minZ, zBox.minZ);
-      if (ox > tol && oz > tol) {
-        obstructions.push({ hatch, zone: z, clearanceBox: cBox });
+  for (const hatch of design.hatches) {
+    const mod = design.modules.find((m) => m.id === hatch.moduleId);
+    if (!mod) continue;
+    const clearanceBox = getHatchLocalClearanceBox(
+      hatch,
+      mod,
+      design.ruleProfile.thresholds.minHatchClearanceMeters
+    );
+    const modZones = design.zones.filter((z) => z.moduleId === mod.id);
+    const blockingZones = modZones.filter((z) => {
+      if (z.type === 'airlock' && hatch.kind === 'external_exit') {
+        // Airlock zone can interface with external exit if configured as airlock vestibule,
+        // unless it extends deep over internal passage — still allow airlock at its own external hatch.
+        return false;
       }
+      const zb = getZoneLocalBounds3D(z);
+      return boxesOverlap2D(zb, clearanceBox, 0.05);
+    });
+    if (blockingZones.length > 0) {
+      results.push({
+        hatchId: hatch.id,
+        obstructingZoneIds: blockingZones.map((z) => z.id),
+        obstructingZoneNames: blockingZones.map((z) => z.name),
+      });
     }
   }
+  return results;
+}
 
-  return obstructions;
+export function edgeDistance2D(a: BoxBounds2D, b: BoxBounds2D): number {
+  const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+  const dz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+  return Math.hypot(dx, dz);
 }

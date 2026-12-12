@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Volume2, VolumeX } from 'lucide-react';
+import { ArrowUpRight, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
+import HabiForgeEditor from './components/HabiForgeEditor';
 import { OrbitalViewport } from './components/OrbitalViewport';
+import { SetupWizardModal } from './components/SetupWizardModal';
+import { useHabitatStore } from './store/useHabitatStore';
 
 type AppRoute = '/' | '/app';
 
@@ -10,9 +13,16 @@ export default function App() {
     typeof window !== 'undefined' && window.location.pathname === '/app' ? '/app' : '/'
   );
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
+  const [landingSetupOpen, setLandingSetupOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [irisClosed, setIrisClosed] = useState(false);
+  const theme = useHabitatStore((s) => s.theme);
   const timersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   const clearTimers = useCallback(() => {
     timersRef.current.forEach((id) => window.clearTimeout(id));
@@ -24,6 +34,7 @@ export default function App() {
       clearTimers();
       setLaunching(false);
       setIrisClosed(false);
+      setLandingSetupOpen(false);
       setRoute(window.location.pathname === '/app' ? '/app' : '/');
     };
     window.addEventListener('popstate', onPopState);
@@ -39,9 +50,17 @@ export default function App() {
     setMuted(nextMuted);
   };
 
-  const handleLaunch = () => {
+  const handleLaunchClick = () => {
     if (launching || route === '/app') return;
+    soundEngine.unlock();
+    soundEngine.playTick(true);
+    setLandingSetupOpen(true);
+  };
+
+  const handleSetupCreated = () => {
+    if (launching) return;
     clearTimers();
+    setLandingSetupOpen(false);
     soundEngine.unlock();
     soundEngine.playLaunchSwell();
     setLaunching(true);
@@ -115,54 +134,30 @@ export default function App() {
           <div className="pointer-events-none fixed inset-x-0 bottom-7 z-30 flex justify-end px-5 sm:justify-center sm:px-6">
             <button
               type="button"
-              onClick={handleLaunch}
+              onClick={handleLaunchClick}
               className="pointer-events-auto flex h-11 cursor-pointer items-center gap-2 border border-white/80 bg-[#F1F5F9] px-6 text-xs font-semibold tracking-wide text-[#04060A] transition-all hover:bg-white active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white whitespace-nowrap"
             >
               <span>Launch HabitForge</span>
               <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
+
+          {landingSetupOpen && (
+            <SetupWizardModal
+              forceShow
+              onCancelToHome={() => setLandingSetupOpen(false)}
+              onCreated={handleSetupCreated}
+            />
+          )}
         </>
       ) : (
-        <section className="relative flex h-full w-full items-center justify-center bg-[#04060A] px-6">
-          {/* Subtle hairline geometric reticle rings */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-20"
-          >
-            <div className="h-[420px] w-[420px] rounded-full border border-white/15" />
-            <div className="absolute h-[640px] w-[640px] rounded-full border border-white/10" />
-            <div className="absolute h-px w-full bg-white/10" />
-            <div className="absolute h-full w-px bg-white/10" />
-          </div>
-
-          <div className="relative z-10 flex max-w-lg flex-col items-center text-center">
-            <p className="font-mono-cad text-xs tracking-wide text-slate-400">
-              HabitForge · TeamTitanX.StarForge.26
-            </p>
-            <h1 className="font-display mt-3 text-4xl font-semibold tracking-tight text-slate-50 sm:text-5xl">
-              Coming Soon
-            </h1>
-            <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-400">
-              The HabitForge orbital habitat workspace is currently in final assembly.
-            </p>
-
-            <button
-              type="button"
-              onClick={handleBackHome}
-              className="mt-8 flex h-11 cursor-pointer items-center gap-2 border border-white/25 bg-[#080C14] px-6 text-xs font-medium tracking-wide text-slate-100 transition-colors hover:border-white/50 hover:bg-[#0D1320] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 whitespace-nowrap"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Back to Home</span>
-            </button>
-          </div>
-        </section>
+        <HabiForgeEditor onExitToHome={handleBackHome} />
       )}
 
       {/* Spatial Iris Aperture Transition Overlay */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-50 bg-[#04060A]"
+        className="pointer-events-none fixed inset-0 z-[70] bg-[#04060A]"
         style={{
           clipPath: irisClosed ? 'circle(150vmax at 50% 50%)' : 'circle(0vmax at 50% 50%)',
           transition: irisClosed

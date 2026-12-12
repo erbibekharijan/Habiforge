@@ -1,81 +1,152 @@
-import { HabitatModule, Hatch, RuleViolation, Zone, ZoneType } from '../types/habitat';
+import {
+  DependencyEdge,
+  DependencyNode,
+  HabitatDesign,
+  ZoneType,
+} from '@/src/types/habitat';
 
-const CRITICAL_SYSTEMS: Array<{ type: ZoneType; label: string }> = [
-  { type: 'sleep', label: 'Sleeping Quarters' },
-  { type: 'medical', label: 'Medical Bay' },
-  { type: 'life_support', label: 'ECLSS Rack' },
-  { type: 'power', label: 'Power Distribution' },
-  { type: 'food', label: 'Galley & Dining' },
-];
+export function buildDependencyGraph(
+  design: HabitatDesign,
+  blockedHatchIds: Set<string>,
+  disconnectedModuleIds: Set<string>
+): {
+  nodes: DependencyNode[];
+  edges: DependencyEdge[];
+  singlePointsOfFailure: {
+    functionName: string;
+    moduleId: string;
+    moduleName: string;
+    impact: string;
+  }[];
+} {
+  const nodes: DependencyNode[] = [];
+  const edges: DependencyEdge[] = [];
 
-export function evaluateSinglePointOfFailure(
-  modules: HabitatModule[],
-  zones: Zone[],
-  hatches: Hatch[]
-): RuleViolation[] {
-  const activeModules = modules.filter((m) => m.status === 'active');
-  if (activeModules.length <= 1) return [];
-
-  const violations: RuleViolation[] = [];
-  const modById = new Map(activeModules.map((m) => [m.id, m]));
-
-  // Check if all external exits are concentrated in a single module
-  const externalExits = hatches.filter(
-    (h) => h.kind === 'external_exit' && h.status === 'open' && modById.has(h.moduleId)
-  );
-  const exitModIds = new Set(externalExits.map((h) => h.moduleId));
-  if (externalExits.length > 0 && exitModIds.size === 1) {
-    const onlyModId = Array.from(exitModIds)[0];
-    const modName = modById.get(onlyModId)?.name ?? onlyModId;
-    violations.push({
-      id: `res-001-exits-${onlyModId}`,
-      ruleId: 'RES-001',
-      category: 'resilienceRedundancy',
-      severity: 'moderate',
-      title: 'All external exits inside a single module',
-      description: `All ${externalExits.length} external exit hatch(es) are located on ${modName}. Isolation of this module cuts off evacuation.`,
-      fixSuggestion: 'Add an external exit hatch on another active module to eliminate single-module egress dependency.',
-      affectedIds: [onlyModId],
-      affectedNames: [modName],
-      measurement: '1 exit module',
-      threshold: '>= 2 exit modules',
-      evaluationStatus: 'evaluated',
+  for (const mod of design.modules) {
+    const modFailed = Boolean(mod.damaged || mod.isolated);
+    const modDegraded = disconnectedModuleIds.has(mod.id);
+    nodes.push({
+      id: `mod:${mod.id}`,
+      label: mod.name,
+      kind: 'module',
+      moduleId: mod.id,
+      status: modFailed ? 'failed' : modDegraded ? 'degraded' : 'healthy',
     });
   }
 
-  // Check if any module holds all instances of multiple critical systems
-  const spofSystemsByModule = new Map<string, string[]>();
-  for (const sys of CRITICAL_SYSTEMS) {
-    const matching = zones.filter((z) => z.type === sys.type && modById.has(z.moduleId));
-    if (matching.length === 0) continue;
-    const mods = new Set(matching.map((z) => z.moduleId));
-    if (mods.size === 1) {
-      const onlyModId = Array.from(mods)[0];
-      const list = spofSystemsByModule.get(onlyModId) ?? [];
-      list.push(sys.label);
-      spofSystemsByModule.set(onlyModId, list);
+  for (const zone of design.zones) {
+    const mod = design.modules.find((m) => m.id === zone.moduleId);
+    const modFailed = Boolean(mod?.damaged || mod?.isolated);
+    const isSub =
+      zone.type === 'life_support' ||
+      zone.type === 'power' ||
+      zone.type === 'radiation_shelter' ||
+      zone.type === 'airlock';
+
+    nodes.push({
+      id: `zone:${zone.id}`,
+      label: zone.name,
+      kind: isSub ? 'subsystem' : 'zone',
+      moduleId: zone.moduleId,
+      status: modFailed ? 'failed' : disconnectedModuleIds.has(zone.moduleId) ? 'degraded' : 'healthy',
+    });
+
+    if (mod) {
+      edges.push({
+        from: `zone:${zone.id}`,
+        to: `mod:${mod.id}`,
+        relation: 'located_in',
+      });
     }
   }
 
-  spofSystemsByModule.forEach((systems, modId) => {
-    if (systems.length >= 3) {
-      const modName = modById.get(modId)?.name ?? modId;
-      violations.push({
-        id: `res-001-spof-${modId}`,
-        ruleId: 'RES-001',
-        category: 'resilienceRedundancy',
-        severity: 'moderate',
-        title: `Critical system concentration in ${modName}`,
-        description: `${systems.join(', ')} exist exclusively in ${modName}. A module failure would disable all of these functions simultaneously.`,
-        fixSuggestion: `Distribute backup ${systems[0]} or life-support capacity into a secondary module.`,
-        affectedIds: [modId],
-        affectedNames: [modName],
-        measurement: `${systems.length} single-module systems`,
-        threshold: 'Distributed across modules',
-        evaluationStatus: 'evaluated',
+  for (const hatch of design.hatches) {
+    const isBlocked = blockedHatchIds.has(hatch.id);
+    const mod = design.modules.find((m) => m.id === hatch.moduleId);
+    const modFailed = Boolean(mod?.damaged || mod?.isolated);
+    nodes.push({
+      id: `hatch:${hatch.id}`,
+      label: hatch.name,
+      kind: hatch.kind === 'external_exit' ? 'exit' : 'hatch',
+      moduleId: hatch.moduleId,
+      status: hatch.status === 'failed' || modFailed ? 'failed' : isBlocked ? 'degraded' : 'healthy',
+    });
+    if (mod) {
+      edges.push({
+        from: `mod:${mod.id}`,
+        to: `hatch:${hatch.id}`,
+        relation: hatch.kind === 'external_exit' ? 'egress_via' : 'connects_to',
       });
     }
-  });
+  }
 
-  return violations;
+  for (const conn of design.connections) {
+    if (conn.status === 'detached') continue;
+    edges.push({
+      from: `mod:${conn.fromModuleId}`,
+      to: `mod:${conn.toModuleId}`,
+      relation: 'connects_to',
+    });
+  }
+
+  // Detect Single Points of Failure in multi-module habitats
+  const singlePointsOfFailure: {
+    functionName: string;
+    moduleId: string;
+    moduleName: string;
+    impact: string;
+  }[] = [];
+
+  if (design.modules.length > 1) {
+    const criticalFunctions: { type: ZoneType; label: string }[] = [
+      { type: 'sleep', label: 'Sleeping Quarters' },
+      { type: 'medical', label: 'Medical Bay' },
+      { type: 'life_support', label: 'Life Support (ECLSS)' },
+      { type: 'power', label: 'Power Distribution' },
+      { type: 'food', label: 'Food & Galley' },
+    ];
+
+    for (const fn of criticalFunctions) {
+      const matchingZones = design.zones.filter((z) => {
+        const mod = design.modules.find((m) => m.id === z.moduleId);
+        return z.type === fn.type && mod && !mod.damaged && !mod.isolated;
+      });
+      const distinctModules = Array.from(new Set(matchingZones.map((z) => z.moduleId)));
+      if (distinctModules.length === 1) {
+        const mod = design.modules.find((m) => m.id === distinctModules[0]);
+        if (mod) {
+          singlePointsOfFailure.push({
+            functionName: fn.label,
+            moduleId: mod.id,
+            moduleName: mod.name,
+            impact: `100% of ${fn.label} is concentrated in ${mod.name}. Loss or isolation of ${mod.name} eliminates this capability.`,
+          });
+          const node = nodes.find((n) => n.id === `mod:${mod.id}`);
+          if (node) node.isSinglePointOfFailure = true;
+        }
+      }
+    }
+
+    // External exits concentrated in one module
+    const activeExitModules = Array.from(
+      new Set(
+        design.hatches
+          .filter((h) => h.kind === 'external_exit' && !blockedHatchIds.has(h.id))
+          .map((h) => h.moduleId)
+      )
+    );
+    if (activeExitModules.length === 1) {
+      const mod = design.modules.find((m) => m.id === activeExitModules[0]);
+      if (mod) {
+        singlePointsOfFailure.push({
+          functionName: 'External Egress Exits',
+          moduleId: mod.id,
+          moduleName: mod.name,
+          impact: `All active external exits reside in ${mod.name}.`,
+        });
+      }
+    }
+  }
+
+  return { nodes, edges, singlePointsOfFailure };
 }

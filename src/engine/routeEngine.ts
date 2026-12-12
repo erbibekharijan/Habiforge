@@ -1,119 +1,166 @@
-import { Connection, HabitatModule, Hatch } from '../types/habitat';
-import { HatchObstruction } from './geometryEngine';
+import { detectHatchObstructions } from '@/src/engine/geometryEngine';
+import { HabitatDesign, RouteCheckResult } from '@/src/types/habitat';
 
-export interface RouteEvaluation {
-  activeModuleIds: Set<string>;
-  reachableModuleIds: Set<string>;
-  reachableExitHatches: Hatch[];
+/**
+ * Deterministic BFS route connectivity engine:
+ * Builds a topological graph of modules -> open hatches -> connections -> external exits.
+ * Blocked hatches, failed hatches, isolated modules, or detached connections are excluded
+ * from traversable edges.
+ */
+export function evaluateEgressRoutes(design: HabitatDesign): {
+  routeResults: RouteCheckResult[];
+  blockedHatchIds: string[];
+  obstructions: ReturnType<typeof detectHatchObstructions>;
   reachableExitCount: number;
-  independentPathCount: number;
-  adjacencyList: Map<string, string[]>;
-  blockedConnections: string[];
-}
+  disconnectedModuleIds: string[];
+} {
+  const obstructions = detectHatchObstructions(design);
+  const obstructedSet = new Set(obstructions.map((o) => o.hatchId));
 
-export function evaluateEgressRoutes(
-  modules: HabitatModule[],
-  hatches: Hatch[],
-  connections: Connection[],
-  obstructions: HatchObstruction[]
-): RouteEvaluation {
-  const obstructedHatchIds = new Set(obstructions.map((o) => o.hatch.id));
-  const activeModuleIds = new Set(
-    modules.filter((m) => m.status === 'active').map((m) => m.id)
-  );
-  const hatchById = new Map(hatches.map((h) => [h.id, h]));
-
-  const adjacencyList = new Map<string, string[]>();
-  activeModuleIds.forEach((id) => adjacencyList.set(id, []));
-
-  const blockedConnections: string[] = [];
-
-  for (const conn of connections) {
-    const fromOpen =
-      activeModuleIds.has(conn.fromModuleId) &&
-      hatchById.get(conn.fromHatchId)?.status === 'open' &&
-      !obstructedHatchIds.has(conn.fromHatchId);
-    const toOpen =
-      activeModuleIds.has(conn.toModuleId) &&
-      hatchById.get(conn.toHatchId)?.status === 'open' &&
-      !obstructedHatchIds.has(conn.toHatchId);
-
-    if (conn.status === 'open' && fromOpen && toOpen) {
-      adjacencyList.get(conn.fromModuleId)?.push(conn.toModuleId);
-      adjacencyList.get(conn.toModuleId)?.push(conn.fromModuleId);
-    } else {
-      blockedConnections.push(conn.id);
+  const blockedHatchIds = new Set<string>(obstructedSet);
+  for (const hatch of design.hatches) {
+    const parentMod = design.modules.find((m) => m.id === hatch.moduleId);
+    if (
+      hatch.status === 'blocked' ||
+      hatch.status === 'failed' ||
+      hatch.status === 'closed' ||
+      !parentMod ||
+      parentMod.isolated ||
+      parentMod.damaged
+    ) {
+      blockedHatchIds.add(hatch.id);
     }
   }
 
-  const reachableExitHatches = hatches.filter(
-    (h) =>
-      h.kind === 'external_exit' &&
-      h.status === 'open' &&
-      activeModuleIds.has(h.moduleId) &&
-      !obstructedHatchIds.has(h.id)
-  );
-
-  // BFS from all valid external exit modules
-  const reachableModuleIds = new Set<string>();
-  const queue: string[] = [];
-  for (const exit of reachableExitHatches) {
-    if (!reachableModuleIds.has(exit.moduleId)) {
-      reachableModuleIds.add(exit.moduleId);
-      queue.push(exit.moduleId);
-    }
+  // Adjacency map: moduleId -> list of { nextModuleId, viaHatchId }
+  const adj = new Map<string, { nextModuleId: string; viaHatchId: string }[]>();
+  for (const mod of design.modules) {
+    adj.set(mod.id, []);
   }
 
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    const neighbors = adjacencyList.get(curr) ?? [];
-    for (const n of neighbors) {
-      if (!reachableModuleIds.has(n)) {
-        reachableModuleIds.add(n);
-        queue.push(n);
+  for (const conn of design.connections) {
+    if (conn.status !== 'open') continue;
+    if (blockedHatchIds.has(conn.fromHatchId) || blockedHatchIds.has(conn.toHatchId)) continue;
+    const mA = design.modules.find((m) => m.id === conn.fromModuleId);
+    const mB = design.modules.find((m) => m.id === conn.toModuleId);
+    if (!mA || !mB || mA.isolated || mB.isolated || mA.damaged || mB.damaged) continue;
+
+    adj.get(mA.id)?.push({ nextModuleId: mB.id, viaHatchId: conn.fromHatchId });
+    adj.get(mB.id)?.push({ nextModuleId: mA.id, viaHatchId: conn.toHatchId });
+  }
+
+  // External exits available per module
+  const moduleExits = new Map<string, { hatchId: string; name: string }[]>();
+  for (const mod of design.modules) {
+    moduleExits.set(mod.id, []);
+  }
+  for (const hatch of design.hatches) {
+    if (hatch.kind !== 'external_exit') continue;
+    if (blockedHatchIds.has(hatch.id)) continue;
+    const mod = design.modules.find((m) => m.id === hatch.moduleId);
+    if (!mod || mod.isolated || mod.damaged) continue;
+    moduleExits.get(mod.id)?.push({ hatchId: hatch.id, name: hatch.name });
+  }
+
+  function bfsFindExits(
+    startModuleId: string,
+    avoidModuleId?: string
+  ): {
+    exits: { hatchId: string; name: string }[];
+    firstPathModules: string[];
+    firstPathHatches: string[];
+    visitedModules: Set<string>;
+  } {
+    const startMod = design.modules.find((m) => m.id === startModuleId);
+    if (!startMod || startMod.isolated || startMod.damaged) {
+      return { exits: [], firstPathModules: [], firstPathHatches: [], visitedModules: new Set() };
+    }
+
+    const queue: {
+      moduleId: string;
+      pathModules: string[];
+      pathHatches: string[];
+    }[] = [{ moduleId: startModuleId, pathModules: [startModuleId], pathHatches: [] }];
+    const visited = new Set<string>([startModuleId]);
+    const foundExits: { hatchId: string; name: string }[] = [];
+    let firstPathModules: string[] = [];
+    let firstPathHatches: string[] = [];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const exitsHere = moduleExits.get(curr.moduleId) ?? [];
+      for (const ex of exitsHere) {
+        foundExits.push(ex);
+        if (firstPathModules.length === 0) {
+          firstPathModules = curr.pathModules;
+          firstPathHatches = [...curr.pathHatches, ex.hatchId];
+        }
+      }
+
+      for (const edge of adj.get(curr.moduleId) ?? []) {
+        if (edge.nextModuleId === avoidModuleId) continue;
+        if (!visited.has(edge.nextModuleId)) {
+          visited.add(edge.nextModuleId);
+          queue.push({
+            moduleId: edge.nextModuleId,
+            pathModules: [...curr.pathModules, edge.nextModuleId],
+            pathHatches: [...curr.pathHatches, edge.viaHatchId],
+          });
+        }
       }
     }
+
+    return {
+      exits: foundExits,
+      firstPathModules,
+      firstPathHatches,
+      visitedModules: visited,
+    };
   }
 
-  // Compute independent path count across multi-module graph
-  let independentPathCount = reachableExitHatches.length > 0 ? 1 : 0;
-  if (activeModuleIds.size > 1 && reachableExitHatches.length >= 2) {
-    const distinctExitModules = new Set(reachableExitHatches.map((h) => h.moduleId));
-    if (distinctExitModules.size >= 2) {
-      independentPathCount = 2;
-    } else {
-      // Check if an intermediate node can be bypassed
-      const activeIds = Array.from(activeModuleIds);
-      const hasCycle = activeIds.some((skipId) => {
-        const visited = new Set<string>();
-        const start = activeIds.find((id) => id !== skipId);
-        if (!start) return false;
-        const q = [start];
-        visited.add(start);
-        while (q.length > 0) {
-          const cur = q.shift()!;
-          for (const nxt of adjacencyList.get(cur) ?? []) {
-            if (nxt !== skipId && !visited.has(nxt)) {
-              visited.add(nxt);
-              q.push(nxt);
-            }
-          }
-        }
-        return visited.size === activeIds.length - 1 && activeIds.length >= 3;
-      });
-      if (hasCycle) independentPathCount = 2;
+  const routeResults: RouteCheckResult[] = [];
+  const allReachableExits = new Set<string>();
+  const disconnectedModuleIds: string[] = [];
+
+  for (const mod of design.modules) {
+    const res = bfsFindExits(mod.id);
+    if (res.exits.length === 0) {
+      disconnectedModuleIds.push(mod.id);
     }
-  } else if (reachableExitHatches.length >= 2) {
-    independentPathCount = 2;
+    res.exits.forEach((e) => allReachableExits.add(e.hatchId));
+  }
+
+  for (const zone of design.zones) {
+    const res = bfsFindExits(zone.moduleId);
+    // Check approximate topological independent path count by testing removal of intermediate modules
+    let independentPaths = res.exits.length > 0 ? 1 : 0;
+    if (res.exits.length >= 2) {
+      independentPaths = 2;
+      if (res.firstPathModules.length > 1) {
+        const intermediate = res.firstPathModules[1];
+        const alt = bfsFindExits(zone.moduleId, intermediate);
+        if (alt.exits.length === 0) {
+          independentPaths = 1;
+        }
+      }
+    }
+    routeResults.push({
+      zoneId: zone.id,
+      zoneName: zone.name,
+      moduleId: zone.moduleId,
+      reachableExits: res.exits.map((e) => e.name),
+      pathModuleIds: res.firstPathModules,
+      pathHatchIds: res.firstPathHatches,
+      isReachable: res.exits.length > 0,
+      independentPathCount: independentPaths,
+    });
   }
 
   return {
-    activeModuleIds,
-    reachableModuleIds,
-    reachableExitHatches,
-    reachableExitCount: reachableExitHatches.length,
-    independentPathCount,
-    adjacencyList,
-    blockedConnections,
+    routeResults,
+    blockedHatchIds: Array.from(blockedHatchIds),
+    obstructions,
+    reachableExitCount: allReachableExits.size,
+    disconnectedModuleIds,
   };
 }

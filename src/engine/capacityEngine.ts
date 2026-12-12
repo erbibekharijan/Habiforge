@@ -1,332 +1,578 @@
 import {
-  HabitatModule,
-  MissionParameters,
+  computeZoneGrossVolumeM3,
+  getEffectiveDimensions,
+  isZoneInsideModule,
+} from '@/src/engine/geometryEngine';
+import {
+  HabitatDesign,
+  ModuleSpec,
   RuleProfile,
-  Zone,
   ZoneCapacityReport,
-} from '../types/habitat';
-import { getEffectiveFootprint } from './geometryEngine';
+  ZoneSpec,
+} from '@/src/types/habitat';
 
 export interface SleepBerthGridResult {
-  berths: number;
-  perLevel: number;
-  levels: 1 | 2;
+  validBerths: number;
+  attemptedBerths: number;
   cols: number;
   rows: number;
+  levels: number;
   orientation: 'longitudinalX' | 'transverseAlcoveX' | 'transverseAlcoveZ';
-  cellW: number;
-  cellD: number;
+  rejectedReason?: string;
 }
 
 export function computeSleepBerthGrid(
-  zone: Zone,
-  modHeight: number,
-  allowStacking: boolean,
-  rules: RuleProfile
+  effLength: number,
+  effWidth: number,
+  effHeight: number,
+  berthConfig?: ZoneSpec['berthConfig'],
+  thresholds?: {
+    berthLengthM?: number;
+    berthWidthM?: number;
+    berthStackMinHeightM?: number;
+  },
+  moduleHeight?: number
 ): SleepBerthGridResult {
-  const { effLen, effWid } = getEffectiveFootprint(zone);
-  const berthLen = rules.thresholds.berthLengthM;
-  const berthWid = rules.thresholds.berthWidthM;
-  const accessGap = 0.55;
+  const berthLen = berthConfig?.berthLength ?? thresholds?.berthLengthM ?? 2.0;
+  const berthWid = berthConfig?.berthWidth ?? thresholds?.berthWidthM ?? 0.9;
+  const access = berthConfig?.accessClearance ?? 0.5;
+  const allowStack = berthConfig?.allowStacking ?? true;
+  const requestedLevels = berthConfig?.stackedLevels ?? 2;
+  const stackHeightNeeded = thresholds?.berthStackMinHeightM ?? 2.3;
 
-  const candidates: Array<{
-    orientation: SleepBerthGridResult['orientation'];
-    cols: number;
-    rows: number;
-    cellW: number;
-    cellD: number;
-  }> = [];
+  // 1) Longitudinal bunks oriented along X
+  const colsA = Math.max(0, Math.floor((effLength + 0.05) / berthLen));
+  const rowsA = Math.max(0, Math.floor((effWidth + 0.05) / (berthWid + access * 0.5)));
+  const countA = colsA * rowsA;
 
-  // 1. Longitudinal along X
-  {
-    const cols = Math.max(0, Math.floor((effLen + 0.05) / berthLen));
-    const cellD = berthWid + accessGap * 0.5;
-    const rows = Math.max(0, Math.floor((effWid + 0.05) / cellD));
-    candidates.push({
-      orientation: 'longitudinalX',
-      cols,
-      rows,
-      cellW: berthLen,
-      cellD,
-    });
+  // 2) Transverse crew sleep alcoves along X opening onto corridor (1.20m pitch, >=1.80m deep)
+  const alcovePitch = Math.max(1.2, berthWid + access * 0.6);
+  const alcoveDepth = Math.min(berthLen, 1.8);
+  const colsB = Math.max(0, Math.floor((effLength + 0.05) / alcovePitch));
+  const rowsB = Math.max(0, Math.floor((effWidth + 0.05) / alcoveDepth));
+  const countB = colsB * rowsB;
+
+  // 3) Transverse crew sleep alcoves rotated along Z
+  const colsC = Math.max(0, Math.floor((effWidth + 0.05) / alcovePitch));
+  const rowsC = Math.max(0, Math.floor((effLength + 0.05) / alcoveDepth));
+  const countC = colsC * rowsC;
+
+  let orientation: SleepBerthGridResult['orientation'] = 'transverseAlcoveX';
+  let cols = colsB;
+  let rows = rowsB;
+  let perLevel = countB;
+
+  if (countA > perLevel) {
+    orientation = 'longitudinalX';
+    cols = colsA;
+    rows = rowsA;
+    perLevel = countA;
+  }
+  if (countC > perLevel) {
+    orientation = 'transverseAlcoveZ';
+    cols = colsC;
+    rows = rowsC;
+    perLevel = countC;
   }
 
-  // 2. Transverse alcove along X
-  {
-    const alcovePitch = Math.max(1.2, berthWid + accessGap * 0.6);
-    const alcoveDepth = Math.min(berthLen, 1.8);
-    const cols = Math.max(0, Math.floor((effLen + 0.05) / alcovePitch));
-    const rows = Math.max(0, Math.floor((effWid + 0.05) / alcoveDepth));
-    candidates.push({
-      orientation: 'transverseAlcoveX',
-      cols,
-      rows,
-      cellW: alcovePitch,
-      cellD: alcoveDepth,
-    });
-  }
-
-  // 3. Transverse alcove along Z
-  {
-    const alcovePitch = Math.max(1.2, berthWid + accessGap * 0.6);
-    const alcoveDepth = Math.min(berthLen, 1.8);
-    const cols = Math.max(0, Math.floor((effLen + 0.05) / alcoveDepth));
-    const rows = Math.max(0, Math.floor((effWid + 0.05) / alcovePitch));
-    candidates.push({
-      orientation: 'transverseAlcoveZ',
-      cols,
-      rows,
-      cellW: alcoveDepth,
-      cellD: alcovePitch,
-    });
-  }
-
-  let best = candidates[0];
-  let bestPerLevel = best.cols * best.rows;
-
-  for (let i = 1; i < candidates.length; i++) {
-    const count = candidates[i].cols * candidates[i].rows;
-    if (count > bestPerLevel) {
-      best = candidates[i];
-      bestPerLevel = count;
-    }
-  }
-
-  // Fallback for compact single berth if footprint meets minimum berth bounds
-  if (
-    bestPerLevel === 0 &&
-    Math.max(effLen, effWid) >= 1.75 &&
-    Math.min(effLen, effWid) >= 0.85
-  ) {
-    best = {
-      orientation: effLen >= effWid ? 'longitudinalX' : 'transverseAlcoveZ',
-      cols: 1,
-      rows: 1,
-      cellW: effLen,
-      cellD: effWid,
+  if (perLevel === 0) {
+    return {
+      validBerths: 0,
+      attemptedBerths: 0,
+      cols: 0,
+      rows: 0,
+      levels: 1,
+      orientation,
+      rejectedReason: `Zone footprint (${effLength.toFixed(1)}×${effWidth.toFixed(1)} m) cannot fit a sleep berth with access clearance.`,
     };
-    bestPerLevel = 1;
   }
 
-  const canStack =
-    allowStacking &&
-    (zone.stackedLevels ?? 2) === 2 &&
-    zone.height >= rules.thresholds.berthStackMinHeightM &&
-    modHeight >= rules.thresholds.berthStackMinHeightM;
-  const levels: 1 | 2 = canStack ? 2 : 1;
+  const effectiveLevels =
+    allowStack &&
+    requestedLevels === 2 &&
+    effHeight >= stackHeightNeeded &&
+    (moduleHeight === undefined || moduleHeight >= stackHeightNeeded)
+      ? 2
+      : 1;
+
+  const rejectedReason =
+    allowStack && requestedLevels === 2 && effectiveLevels === 1
+      ? `2-tier berth stacking requires at least ${stackHeightNeeded.toFixed(1)} m vertical clearance (zone has ${effHeight.toFixed(1)} m).`
+      : undefined;
 
   return {
-    berths: bestPerLevel * levels,
-    perLevel: bestPerLevel,
-    levels,
-    cols: best.cols,
-    rows: best.rows,
-    orientation: best.orientation,
-    cellW: best.cellW,
-    cellD: best.cellD,
+    validBerths: perLevel * effectiveLevels,
+    attemptedBerths: perLevel * requestedLevels,
+    cols,
+    rows,
+    levels: effectiveLevels,
+    orientation,
+    rejectedReason,
   };
 }
 
-export function evaluateZoneCapacity(
-  zone: Zone,
-  mod: HabitatModule,
-  mission: MissionParameters,
-  rules: RuleProfile
-): ZoneCapacityReport {
-  const { effLen, effWid } = getEffectiveFootprint(zone);
-  const area = Number((effLen * effWid).toFixed(2));
-  const volume = Number((area * zone.height).toFixed(2));
-  const crew = mission.crewSize;
-  const days = mission.durationDays;
+export interface BerthCountResult {
+  validBerths: number;
+  attemptedBerths: number;
+  rejectedReason?: string;
+}
 
-  switch (zone.type) {
+/**
+ * Deterministic explicit berth-placement model:
+ * Uses the exact same grid layout helper as 2D footprints and 3D bunk geometry.
+ */
+export function calculateValidBerthsForZone(
+  zone: ZoneSpec,
+  mod: ModuleSpec | undefined,
+  profile: RuleProfile
+): BerthCountResult {
+  if (!mod) {
+    return { validBerths: 0, attemptedBerths: 0, rejectedReason: 'Parent module not found.' };
+  }
+  const inside = isZoneInsideModule(zone, mod);
+  if (!inside.valid) {
+    return {
+      validBerths: 0,
+      attemptedBerths: 0,
+      rejectedReason: inside.reason ?? 'Sleep zone is outside module bounds.',
+    };
+  }
+
+  const { effLength, effWidth, effHeight } = getEffectiveDimensions(zone);
+  const grid = computeSleepBerthGrid(
+    effLength,
+    effWidth,
+    effHeight,
+    zone.berthConfig,
+    profile.thresholds,
+    mod.height
+  );
+
+  return {
+    validBerths: grid.validBerths,
+    attemptedBerths: grid.attemptedBerths,
+    rejectedReason: grid.rejectedReason,
+  };
+}
+
+export function getZoneMinimumRequirements(
+  type: ZoneSpec['type'],
+  crewSize: number,
+  durationDays: number
+): { minAreaM2: number; minVolumeM3: number; benchmarkLabel: string } {
+  const crew = Math.max(1, crewSize);
+  const days = Math.max(7, durationDays);
+
+  switch (type) {
     case 'sleep': {
-      const grid = computeSleepBerthGrid(zone, mod.height, true, rules);
-      const minArea = Number((rules.thresholds.berthLengthM * rules.thresholds.berthWidthM).toFixed(2));
+      // Stacked berths allow ~2 crew per 2.2m^2 footprint with 2.3m height
+      const cols = Math.ceil(crew / 2);
+      const minAreaM2 = Number(Math.max(2.2, cols * 2.1).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.3).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: grid.berths > 0 && area >= minArea,
-        supportedCrew: grid.berths,
-        requiredCrew: crew,
-        berthDetails: grid,
-        stationCount: grid.berths,
-        summaryText: `${grid.berths} ${grid.levels === 2 ? 'stacked ' : ''}berths (${grid.perLevel}/level)`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `~2.1 m² / 2-tier berth pair (${minAreaM2} m² / ${minVolumeM3} m³ for ${crew} crew)`,
       };
     }
     case 'food': {
-      const minArea = Number((1.4 + crew * 0.35).toFixed(2));
-      const supportsCrew = Math.max(0, Math.floor((area - 1.0) / 0.35));
+      // Galley + prep + dining scales at 1.4 m2 base + 0.35 m2 per crew
+      const minAreaM2 = Number((1.4 + crew * 0.35).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.1).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea,
-        supportedCrew: supportsCrew,
-        requiredCrew: crew,
-        summaryText: `Supports ${supportsCrew}/${crew} crew dining`,
-      };
-    }
-    case 'work': {
-      const req = Math.ceil(crew * 0.5);
-      const minArea = Number((req * 2.2).toFixed(2));
-      const stations = zone.workstations ?? Math.max(1, Math.floor(area / 2.2));
-      return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea && stations >= req,
-        supportedCrew: stations * 2,
-        requiredCrew: crew,
-        stationCount: stations,
-        summaryText: `${stations}/${req} command workstations`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `1.4 m² galley + 0.35 m²/crew (${minAreaM2} m² / ${minVolumeM3} m³ min for ${crew} crew)`,
       };
     }
     case 'exercise': {
-      const req = Math.ceil(crew / 4);
-      const minArea = Number((req * 3.5).toFixed(2));
-      const stations = zone.exerciseStations ?? Math.floor((area + 0.05) / 3.5);
+      const units = Math.max(1, Math.ceil(crew / 4));
+      const minAreaM2 = Number((units * 3.5).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.2).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea && stations >= req,
-        supportedCrew: stations * 4,
-        requiredCrew: crew,
-        stationCount: stations,
-        summaryText: `${stations}/${req} resistive conditioning bays`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `3.5 m² & >=2.2 m ceiling per station (1 per 4 crew = ${minAreaM2} m² / ${minVolumeM3} m³)`,
       };
     }
     case 'hygiene': {
-      const req = Math.ceil(crew / 4);
-      const minArea = Number((req * 2.2).toFixed(2));
-      const units = zone.hygieneUnits ?? Math.max(1, Math.floor(area / 2.2));
+      const units = Math.max(1, Math.ceil(crew / 4));
+      const minAreaM2 = Number((units * 2.2).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.1).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea && units >= req,
-        supportedCrew: units * 4,
-        requiredCrew: crew,
-        stationCount: units,
-        summaryText: `${units}/${req} enclosed hygiene stalls`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `2.2 m² per sanitation unit (1 per 4 crew = ${minAreaM2} m² / ${minVolumeM3} m³)`,
+      };
+    }
+    case 'work': {
+      const stations = Math.max(1, Math.ceil(crew * 0.5));
+      const minAreaM2 = Number((stations * 2.2).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.1).toFixed(1));
+      return {
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `2.2 m² per workstation (>= half crew = ${minAreaM2} m² / ${minVolumeM3} m³)`,
       };
     }
     case 'medical': {
-      const minArea = 3.2;
-      const minVol = 6.8;
-      const positions = zone.medicalPositions ?? (area >= 3.2 ? 1 : 0);
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea && volume >= minVol && positions >= 1,
-        supportedCrew: positions > 0 ? crew : 0,
-        requiredCrew: crew,
-        stationCount: positions,
-        summaryText: `${positions} medical treatment bay (${volume.toFixed(1)} m³)`,
+        minAreaM2: 3.2,
+        minVolumeM3: 6.8,
+        benchmarkLabel: '3.2 m² / 6.8 m³ minimum for restrained patient + caregiver clearance',
       };
     }
     case 'storage': {
-      const usableReq = Math.max(2.0, crew * days * 0.011);
-      const minVol = Math.min(28, usableReq / 0.72);
-      const minArea = Number(Math.max(1.5, minVol / 2.1).toFixed(2));
-      const supportedDays = Math.floor((volume * 0.72) / Math.max(0.01, crew * 0.011));
+      // Usable stowage requirement scales with crew & duration (0.012 m3/crew-day usable -> gross / 0.72)
+      const usableNeeded = Math.max(2.0, crew * days * 0.011);
+      const minVolumeM3 = Number(Math.min(28, usableNeeded / 0.72).toFixed(1));
+      const minAreaM2 = Number(Math.max(1.5, minVolumeM3 / 2.1).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea,
-        supportedCrew: area >= minArea ? crew : Math.max(1, Math.floor((area / minArea) * crew)),
-        requiredCrew: crew,
-        summaryText: `~${supportedDays}d dry stowage (${volume.toFixed(1)} m³)`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `Scales by crew × days (${minVolumeM3} m³ gross / ${usableNeeded.toFixed(1)} m³ usable for ${crew} crew · ${days}d)`,
       };
     }
     case 'life_support': {
-      const minArea = Number((1.6 + crew * 0.18).toFixed(2));
-      const rating = zone.supportedCrewRating ?? Math.floor((area - 1.2) / 0.18);
+      const minAreaM2 = Number((1.6 + crew * 0.18).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.1).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea,
-        supportedCrew: Math.max(0, rating),
-        requiredCrew: crew,
-        summaryText: `ECLSS loop rated for ${Math.max(0, rating)}/${crew} crew`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `ECLSS hardware bay (${minAreaM2} m² / ${minVolumeM3} m³ for ${crew} crew)`,
       };
     }
     case 'power': {
-      const minArea = Number((1.4 + crew * 0.14).toFixed(2));
-      const rating = zone.supportedCrewRating ?? Math.floor((area - 1.0) / 0.14);
+      const minAreaM2 = Number((1.4 + crew * 0.14).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.0).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea,
-        supportedCrew: Math.max(0, rating),
-        requiredCrew: crew,
-        summaryText: `Power bus rated for ${Math.max(0, rating)}/${crew} crew`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `Power bus & batteries (${minAreaM2} m² / ${minVolumeM3} m³)`,
       };
     }
-    case 'airlock': {
-      const minArea = 3.2;
-      const minVol = 7.0;
+    case 'airlock':
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea && volume >= minVol,
-        supportedCrew: area >= minArea && volume >= minVol ? crew : 0,
-        requiredCrew: crew,
-        summaryText: `EVA lock (${area.toFixed(1)} m², ${volume.toFixed(1)} m³)`,
+        minAreaM2: 3.2,
+        minVolumeM3: 7.0,
+        benchmarkLabel: '3.2 m² / 7.0 m³ minimum suitport & dust lock vestibule',
       };
-    }
     case 'radiation_shelter': {
-      const minArea = Number(Math.max(2.8, crew * 0.65).toFixed(2));
-      const capacity = Math.floor(area / 0.65);
+      const minAreaM2 = Number(Math.max(2.8, crew * 0.65).toFixed(1));
+      const minVolumeM3 = Number((minAreaM2 * 2.1).toFixed(1));
       return {
-        zoneId: zone.id,
-        zoneType: zone.type,
-        label: zone.label,
-        areaM2: area,
-        volumeM3: volume,
-        minAreaM2: minArea,
-        meetsMinimum: area >= minArea,
-        supportedCrew: capacity,
-        requiredCrew: crew,
-        summaryText: `Storm shelter capacity ${capacity}/${crew} crew`,
+        minAreaM2,
+        minVolumeM3,
+        benchmarkLabel: `>=0.65 m²/crew storm refuge (${minAreaM2} m² / ${minVolumeM3} m³ for ${crew} crew)`,
       };
     }
   }
+}
+
+export function evaluateZoneCapacities(
+  design: HabitatDesign,
+  overlappingZoneIds: Set<string> = new Set(),
+  outOfBoundsZoneIds: Set<string> = new Set()
+): {
+  zoneReports: ZoneCapacityReport[];
+  sleepAvailable: number;
+  sleepRequired: number;
+  workAvailable: number;
+  workRequired: number;
+  hygieneAvailable: number;
+  hygieneRequired: number;
+  medicalAvailable: number;
+  medicalRequired: number;
+  exerciseAvailable: number;
+  exerciseRequired: number;
+  lifeSupportCrewSupported: number | null;
+} {
+  const crew = Math.max(1, design.mission.crewSize);
+  const days = Math.max(7, design.mission.durationDays);
+  const usableFrac = design.ruleProfile.thresholds.usableVolumeFraction;
+
+  const sleepRequired = crew;
+  const workRequired = Math.max(1, Math.ceil(crew * 0.5));
+  const hygieneRequired = Math.max(1, Math.ceil(crew / 4));
+  const medicalRequired = 1;
+  const exerciseRequired = Math.max(1, Math.ceil(crew / 4));
+
+  let sleepAvailable = 0;
+  let workAvailable = 0;
+  let hygieneAvailable = 0;
+  let medicalAvailable = 0;
+  let exerciseAvailable = 0;
+  let lifeSupportSum = 0;
+  let hasConfiguredLifeSupport = false;
+
+  const zoneReports: ZoneCapacityReport[] = [];
+
+  for (const zone of design.zones) {
+    const mod = design.modules.find((m) => m.id === zone.moduleId);
+    const modDestroyedOrIsolated = !mod || Boolean(mod.damaged || mod.isolated);
+    const grossVol = modDestroyedOrIsolated ? 0 : computeZoneGrossVolumeM3(zone);
+    const usableVol = grossVol * usableFrac;
+    const isGeometryInvalid =
+      overlappingZoneIds.has(zone.id) || outOfBoundsZoneIds.has(zone.id);
+    const isUnusable = modDestroyedOrIsolated || isGeometryInvalid;
+    const area = modDestroyedOrIsolated ? 0 : zone.length * zone.width;
+    const minReq = getZoneMinimumRequirements(zone.type, crew, days);
+
+    if (modDestroyedOrIsolated) {
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: 0,
+        usableVolumeM3: 0,
+        floorAreaM2: 0,
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: 0,
+        capacityLabel: 'LOST (Module damaged / isolated)',
+        availableCount: 0,
+        requiredCount: zone.type === 'sleep' ? sleepRequired : null,
+        status: 'fail',
+        notes: `${mod?.name ?? 'Parent module'} is compromised/isolated — 0 usable capacity.`,
+      });
+      continue;
+    }
+
+    if (zone.type === 'sleep') {
+      const berthRes = isUnusable
+        ? { validBerths: 0, attemptedBerths: 0, rejectedReason: 'Invalid overlap or boundary violation.' }
+        : calculateValidBerthsForZone(zone, mod, design.ruleProfile);
+      sleepAvailable += berthRes.validBerths;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: berthRes.validBerths,
+        capacityLabel: `${berthRes.validBerths} berths (supports ${berthRes.validBerths} crew)`,
+        availableCount: berthRes.validBerths,
+        requiredCount: sleepRequired,
+        status: isUnusable || berthRes.validBerths === 0 ? 'fail' : berthRes.rejectedReason ? 'caution' : 'pass',
+        notes: berthRes.rejectedReason ?? `${berthRes.validBerths} crew berths verified. ${minReq.benchmarkLabel}.`,
+      });
+    } else if (zone.type === 'food') {
+      const supportsCrew = isUnusable ? 0 : Math.max(0, Math.floor((area - 1.0) / 0.35));
+      const underMin = area + 0.05 < minReq.minAreaM2;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: supportsCrew,
+        capacityLabel: isUnusable
+          ? '0 crew (invalid geometry)'
+          : `Supports up to ${supportsCrew} crew`,
+        availableCount: supportsCrew,
+        requiredCount: crew,
+        status: isUnusable ? 'fail' : underMin || supportsCrew < crew ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}. Current floor area ${area.toFixed(1)} m² (${usableVol.toFixed(1)} m³ usable) supports ~${supportsCrew} crew.`,
+      });
+    } else if (zone.type === 'work') {
+      const stations = isUnusable
+        ? 0
+        : zone.workstations ?? Math.max(1, Math.floor(area / 2.2));
+      workAvailable += stations;
+      const supportsCrew = stations * 2;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: supportsCrew,
+        capacityLabel: `${stations} workstations (supports ${supportsCrew} crew)`,
+        availableCount: stations,
+        requiredCount: workRequired,
+        status: isUnusable || stations === 0 ? 'fail' : stations < workRequired ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}. Current ${area.toFixed(1)} m² fits ${stations} stations.`,
+      });
+    } else if (zone.type === 'exercise') {
+      const stations = isUnusable
+        ? 0
+        : zone.exerciseStations ?? Math.max(0, Math.floor((area + 0.05) / 3.5));
+      exerciseAvailable += stations;
+      const supportsCrew = stations * 4;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: supportsCrew,
+        capacityLabel: `${stations} station${stations === 1 ? '' : 's'} (for ${supportsCrew} crew)`,
+        availableCount: stations,
+        requiredCount: exerciseRequired,
+        status: isUnusable || stations === 0 ? 'fail' : stations < exerciseRequired ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}. Current ${area.toFixed(1)} m² covers up to ${supportsCrew} rotating crew.`,
+      });
+    } else if (zone.type === 'hygiene') {
+      const units = isUnusable
+        ? 0
+        : zone.hygieneUnits ?? Math.max(1, Math.floor(area / 2.2));
+      hygieneAvailable += units;
+      const supportsCrew = units * 4;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: supportsCrew,
+        capacityLabel: `${units} unit${units === 1 ? '' : 's'} (for ${supportsCrew} crew)`,
+        availableCount: units,
+        requiredCount: hygieneRequired,
+        status: isUnusable || units === 0 ? 'fail' : units < hygieneRequired ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}.`,
+      });
+    } else if (zone.type === 'medical') {
+      const pos = isUnusable
+        ? 0
+        : zone.medicalPositions ?? (area >= 3.2 ? 1 : 0);
+      medicalAvailable += pos;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: pos > 0 ? crew : 0,
+        capacityLabel: pos > 0 ? `${pos} treatment bay (supports crew)` : 'Undersized (< 3.2 m²)',
+        availableCount: pos,
+        requiredCount: medicalRequired,
+        status: isUnusable || pos === 0 ? 'fail' : 'pass',
+        notes: `${minReq.benchmarkLabel}.`,
+      });
+    } else if (zone.type === 'storage') {
+      const supportsCrewForDuration = isUnusable
+        ? 0
+        : Math.max(0, Math.floor(usableVol / Math.max(0.4, days * 0.011)));
+      const underMin = grossVol + 0.05 < minReq.minVolumeM3;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: supportsCrewForDuration,
+        capacityLabel: isUnusable
+          ? '0 m³ (invalid geometry)'
+          : `${usableVol.toFixed(1)} m³ usable (for ${supportsCrewForDuration} crew · ${days}d)`,
+        availableCount: Number(usableVol.toFixed(1)),
+        requiredCount: Number((minReq.minVolumeM3 * usableFrac).toFixed(1)),
+        status: isUnusable ? 'fail' : underMin ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}. Current usable volume ${usableVol.toFixed(1)} m³ covers supplies for ~${supportsCrewForDuration} crew over ${days} days.`,
+      });
+    } else if (zone.type === 'life_support') {
+      if (zone.supportedCrewRating !== undefined && !isUnusable) {
+        hasConfiguredLifeSupport = true;
+        lifeSupportSum += zone.supportedCrewRating;
+      }
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: zone.supportedCrewRating ?? null,
+        capacityLabel:
+          zone.supportedCrewRating !== undefined
+            ? `${zone.supportedCrewRating} / ${crew} crew rated`
+            : 'Not configured',
+        availableCount: zone.supportedCrewRating ?? null,
+        requiredCount: crew,
+        status:
+          zone.supportedCrewRating === undefined
+            ? 'not_configured'
+            : isUnusable || zone.supportedCrewRating < crew
+            ? 'caution'
+            : 'pass',
+        notes:
+          zone.supportedCrewRating === undefined
+            ? `Configure subsystem crew rating in zone properties. ${minReq.benchmarkLabel}.`
+            : `Based on user-configured ECLSS subsystem rating. ${minReq.benchmarkLabel}.`,
+      });
+    } else {
+      const shelterCrew =
+        zone.type === 'radiation_shelter' && !isUnusable
+          ? Math.floor(area / 0.65)
+          : zone.type === 'airlock' && !isUnusable
+          ? crew
+          : null;
+      zoneReports.push({
+        zoneId: zone.id,
+        type: zone.type,
+        name: zone.name,
+        moduleId: zone.moduleId,
+        grossVolumeM3: Number(grossVol.toFixed(1)),
+        usableVolumeM3: Number(usableVol.toFixed(1)),
+        floorAreaM2: Number(area.toFixed(1)),
+        minRequiredVolumeM3: minReq.minVolumeM3,
+        minRequiredAreaM2: minReq.minAreaM2,
+        supportsCrewCount: shelterCrew,
+        capacityLabel:
+          shelterCrew !== null
+            ? `${usableVol.toFixed(1)} m³ usable (for ${shelterCrew} crew)`
+            : `${usableVol.toFixed(1)} m³ usable`,
+        availableCount: shelterCrew,
+        requiredCount: zone.type === 'radiation_shelter' ? crew : null,
+        status: isUnusable ? 'fail' : area + 0.05 < minReq.minAreaM2 ? 'caution' : 'pass',
+        notes: `${minReq.benchmarkLabel}.`,
+      });
+    }
+  }
+
+  return {
+    zoneReports,
+    sleepAvailable,
+    sleepRequired,
+    workAvailable,
+    workRequired,
+    hygieneAvailable,
+    hygieneRequired,
+    medicalAvailable,
+    medicalRequired,
+    exerciseAvailable,
+    exerciseRequired,
+    lifeSupportCrewSupported: hasConfiguredLifeSupport ? lifeSupportSum : null,
+  };
 }

@@ -1,10 +1,90 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-hf-main: var(--bg-main);
+  --color-hf-workspace: var(--bg-workspace);
+  --color-hf-panel: var(--bg-panel);
+  --color-hf-elevated: var(--bg-elevated);
+  --color-hf-border: var(--border);
+  --color-hf-text: var(--text-primary);
+  --color-hf-muted: var(--text-secondary);
+  --color-hf-subtle: var(--text-muted);
+  --color-hf-primary: var(--primary);
+  --color-hf-primary-hover: var(--primary-hover);
+  --color-hf-on-accent: var(--on-accent);
+  --color-hf-success: var(--success);
+  --color-hf-warning: var(--warning);
+  --color-hf-warning-bg: var(--warning-bg);
+  --color-hf-warning-border: var(--warning-border);
+  --color-hf-danger: var(--danger);
+  --color-hf-info: var(--info);
+}
 
 @layer base {
   :root {
-    --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
-    --font-display: "Outfit", system-ui, -apple-system, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    /* Aerospace Instrumentation Theme (Dark - Default) */
+    --bg-main: #0D1117;
+    --bg-workspace: #111820;
+
+    --bg-panel: #171E27;
+    --bg-elevated: #202A36;
+
+    --border: #303B49;
+
+    --text-primary: #E6EDF3;
+    --text-secondary: #A0AAB7;
+    --text-muted: #657181;
+
+    --primary: #6B9FE8;
+    --primary-hover: #82B0EF;
+    --on-accent: #0D1117;
+
+    --warning: #D9A441;
+    --warning-bg: #171E27;
+    --warning-border: #D9A441;
+    --success: #36B58A;
+    --danger: #DC6262;
+    --info: #62B5C7;
+    --focus-ring: rgba(107, 159, 232, 0.2);
+
+    --radius-card: 10px;
+    --radius-button: 7px;
+
+    --font-display: "Outfit", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  :root[data-theme='light'] {
+    /* HabiForge Light-Blue Theme Palette */
+    --bg-main: #FFFFFF;
+    --bg-workspace: #F4F8FB;
+
+    --bg-panel: #FFFFFF;
+    --bg-elevated: #E6F2FA;
+
+    --border: #DCE8F2;
+
+    --text-primary: #1E293B;
+    --text-secondary: #64748B;
+    --text-muted: #94A3B8;
+
+    --primary: #2B82D9;
+    --primary-hover: #1E6BB8;
+    --on-accent: #FFFFFF;
+
+    --warning: #0369A1;
+    --warning-bg: #F0F7FF;
+    --warning-border: #BAE0FF;
+    --success: #10B981;
+    --danger: #DC2626;
+    --info: #4A90E2;
+    --focus-ring: rgba(43, 130, 217, 0.15);
+
+    color-scheme: light;
   }
 
   html,
@@ -15,8 +95,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #04060a;
-    color: #f1f5f9;
+    background-color: var(--bg-main);
+    color: var(--text-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -24,18 +104,89 @@
 
   h1,
   h2,
-  h3 {
+  h3,
+  .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
   }
+
+  .font-mono,
+  .font-mono-cad,
+  .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
 }
 
-.font-display {
-  font-family: var(--font-display);
+/* Cards */
+.card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
 }
 
-.font-mono-cad,
-.tabular-nums {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+/* Primary action */
+.btn-primary {
+  background: var(--primary);
+  color: var(--on-accent);
+}
+
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+
+/* Success */
+.status-success {
+  color: var(--success);
+}
+
+/* Warning */
+.status-warning {
+  color: var(--warning);
+}
+
+/* Critical */
+.status-danger {
+  color: var(--danger);
+}
+
+/* Custom thin aerospace scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-workspace);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
 }
