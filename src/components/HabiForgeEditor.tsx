@@ -48,6 +48,7 @@ import {
 import { AnalysisView } from '@/src/components/AnalysisView';
 import { AutoDesignModal } from '@/src/components/AutoDesignModal';
 import { CompareView } from '@/src/components/CompareView';
+import { HabitatAiAssistant } from '@/src/components/HabitatAiAssistant';
 import { RightPanel } from '@/src/components/RightPanel';
 import { SavedView } from '@/src/components/SavedView';
 import { SettingsModal } from '@/src/components/SettingsModal';
@@ -1134,6 +1135,10 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
           >
             <Save className="h-3.5 w-3.5" /> Save
           </button>
+
+          {(activeTab === 'edit' || activeTab === 'analysis' || activeTab === 'overview') && (
+            <HabitatAiAssistant />
+          )}
         </div>
       </header>
 
