@@ -3428,7 +3428,7 @@ export function buildDetailedZoneDiorama(
   const transparent = opacity < 1.0;
 
   const padMat = new THREE.MeshStandardMaterial({
-    color: hasCritical ? 0xef4444 : hasWarning ? 0xf59e0b : baseColor,
+    color: hasCritical || hasWarning ? 0xef4444 : baseColor,
     roughness: 0.45,
     metalness: 0.22,
     transparent: true,
@@ -3455,7 +3455,7 @@ export function buildDetailedZoneDiorama(
 
   // Show bounding wireframe ONLY when selected or carrying a warning/critical highlight
   if (isSelected || hasCritical || hasWarning) {
-    const edgeColor = isSelected ? 0x38bdf8 : hasCritical ? 0xef4444 : 0xf59e0b;
+    const edgeColor = isSelected ? 0x38bdf8 : 0xef4444;
     const boxOutline = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(outerL + 0.02, H - 0.04, outerW + 0.02)),
       new THREE.LineBasicMaterial({
@@ -3489,10 +3489,8 @@ export function buildDetailedZoneDiorama(
   // Clean physical compartment perimeter curb + architectural partition walls (zero coplanar overlaps)
   const curbColor = isSelected
     ? 0x38bdf8
-    : hasCritical
+    : hasCritical || hasWarning
     ? 0xef4444
-    : hasWarning
-    ? 0xf59e0b
     : 0x475569;
   const curbMat = new THREE.MeshStandardMaterial({
     color: curbColor,

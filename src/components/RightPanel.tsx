@@ -127,7 +127,7 @@ export const RightPanel: React.FC = () => {
       const cat = ZONE_CATALOG[selectedZone.type];
       const report = effectiveScore.zoneReports.find((r) => r.zoneId === selectedZone.id);
       return (
-        <aside className="flex h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
+        <aside className="flex h-auto lg:h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
           <div className="space-y-4 overflow-y-auto pr-1">
             <div className="flex items-start justify-between gap-2 border-b border-hf-border pb-3">
               <div>
@@ -421,7 +421,7 @@ export const RightPanel: React.FC = () => {
 
     if (selectedHatch) {
       return (
-        <aside className="flex h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
+        <aside className="flex h-auto lg:h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-2 border-b border-hf-border pb-3">
               <div>
@@ -477,7 +477,7 @@ export const RightPanel: React.FC = () => {
 
     if (selectedModule) {
       return (
-        <aside className="flex h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
+        <aside className="flex h-auto lg:h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 text-sm">
           <div className="space-y-4 overflow-y-auto pr-1">
             <div className="flex items-start justify-between gap-2 border-b border-hf-border pb-3">
               <div>
@@ -797,7 +797,7 @@ export const RightPanel: React.FC = () => {
 
   // Default Habitat Stats Right Panel
   return (
-    <aside className="flex h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-5">
+    <aside className="flex h-auto lg:h-full w-full lg:w-[340px] shrink-0 flex-col justify-between rounded-[10px] border border-hf-border bg-hf-panel p-4 sm:p-5">
       <div className="space-y-4 overflow-y-auto pr-1">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-lg font-semibold tracking-tight text-hf-text">

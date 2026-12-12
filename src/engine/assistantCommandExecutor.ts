@@ -4,6 +4,7 @@ import { getZoneMinimumRequirements } from '@/src/engine/capacityEngine';
 import {
   boxesOverlap3D,
   edgeDistance2D,
+  getEffectiveDimensions,
   getModuleUsableEnvelope,
   getZoneLocalBounds3D,
   isZoneInsideModule,
@@ -45,12 +46,14 @@ export interface AssistantAction {
     | 'add_module'
     | 'update_module'
     | 'reposition_module'
+    | 'rotate_module'
     | 'swap_modules'
     | 'delete_module'
     | 'update_hatch'
     | 'add_external_exit'
     | 'apply_fixes'
     | 'improve_all'
+    | 'maximize_score'
     | 'auto_optimize'
     | 'update_mission'
     | 'focus_view';
@@ -337,6 +340,154 @@ function applyRepositionModule(
   };
 }
 
+function pickPreferredModuleShape(
+  design: HabitatDesign,
+  requested?: unknown,
+  intendedZones?: ZoneType[]
+): Exclude<HabitatShape, 'modular'> {
+  if (
+    requested === 'cylindrical' ||
+    requested === 'rectangular' ||
+    requested === 'square' ||
+    requested === 'spherical'
+  ) {
+    return requested;
+  }
+
+  const env = design.mission.environment;
+  const prio = design.mission.priority;
+  const existingShapes = new Set(design.modules.map((m) => m.shape));
+
+  if (env === 'moon' || env === 'mars') {
+    if (
+      (prio === 'crew_comfort' || existingShapes.has('square')) &&
+      intendedZones &&
+      intendedZones.length <= 2
+    ) {
+      return 'square';
+    }
+    return 'rectangular';
+  }
+
+  // Orbital stations: spherical makes a great docking/shelter hub once primary cylindrical hulls exist
+  if (
+    intendedZones &&
+    intendedZones.length <= 2 &&
+    intendedZones.some((z) => z === 'airlock' || z === 'radiation_shelter' || z === 'life_support') &&
+    design.modules.length >= 2 &&
+    !existingShapes.has('spherical')
+  ) {
+    return 'spherical';
+  }
+  if (prio === 'space_efficiency' && intendedZones && intendedZones.length >= 2) {
+    return 'rectangular';
+  }
+  return existingShapes.has('rectangular') && !existingShapes.has('cylindrical')
+    ? 'rectangular'
+    : 'cylindrical';
+}
+
+function findClearAttachSide(
+  design: HabitatDesign,
+  anchor: ModuleSpec,
+  modSize: Pick<ModuleSpec, 'length' | 'width'>,
+  gap: number,
+  preferred?: ModuleAttachSide | null
+): ModuleAttachSide {
+  const candidates: ModuleAttachSide[] = preferred
+    ? [preferred]
+    : ['right', 'front', 'back', 'left'];
+  for (const side of candidates) {
+    const pos = computeModulePositionForSide(anchor, modSize, side, gap);
+    const probe: ModuleSpec = {
+      ...anchor,
+      id: '__probe__',
+      length: modSize.length,
+      width: modSize.width,
+      x: pos.x,
+      z: pos.z,
+    };
+    const overlaps = design.modules.some(
+      (other) => other.id !== anchor.id && modulesOverlap2D(probe, other, 0.4)
+    );
+    if (!overlaps) return side;
+  }
+  return preferred ?? 'right';
+}
+
+function rotateWallClockwise(wall: HatchSpec['wall']): HatchSpec['wall'] {
+  switch (wall) {
+    case 'north':
+      return 'east';
+    case 'east':
+      return 'south';
+    case 'south':
+      return 'west';
+    case 'west':
+      return 'north';
+  }
+}
+
+function rotateModule90(design: HabitatDesign, moduleId: string): { ok: boolean; desc: string } {
+  const mod = design.modules.find((m) => m.id === moduleId);
+  if (!mod) return { ok: false, desc: 'Module not found.' };
+
+  const nextMod: ModuleSpec = {
+    ...mod,
+    length: mod.width,
+    width: mod.length,
+  };
+  design.modules = design.modules.map((m) => (m.id === moduleId ? nextMod : m));
+
+  // Rotate interior zones 90 deg clockwise around module center
+  design.zones = design.zones.map((z) => {
+    if (z.moduleId !== moduleId) return z;
+    return {
+      ...z,
+      x: Number((-z.z).toFixed(2)),
+      z: Number(z.x.toFixed(2)),
+      rotationDeg: (((z.rotationDeg + 90) % 360) as 0 | 90 | 180 | 270),
+    };
+  });
+
+  // Rotate external hatches clockwise
+  design.hatches = design.hatches.map((h) =>
+    h.moduleId === moduleId && h.kind === 'external_exit'
+      ? { ...h, wall: rotateWallClockwise(h.wall) }
+      : h
+  );
+
+  // Separate any overlapping neighbors and sync connecting tunnels
+  for (const other of design.modules) {
+    if (other.id === nextMod.id) continue;
+    if (modulesOverlap2D(nextMod, other, 0.35)) {
+      const conn = design.connections.find(
+        (c) =>
+          (c.fromModuleId === nextMod.id && c.toModuleId === other.id) ||
+          (c.fromModuleId === other.id && c.toModuleId === nextMod.id)
+      );
+      const dx = other.x - nextMod.x;
+      const dz = other.z - nextMod.z;
+      const side: ModuleAttachSide =
+        Math.abs(dx) >= Math.abs(dz) ? (dx < 0 ? 'left' : 'right') : dz >= 0 ? 'front' : 'back';
+      applyRepositionModule(
+        design,
+        other.id,
+        nextMod.id,
+        side,
+        Math.max(1.5, conn?.tunnelLength ?? 2.0),
+        conn ? conn.status === 'open' : true
+      );
+    }
+  }
+  syncModuleConnections(design, nextMod.id);
+
+  return {
+    ok: true,
+    desc: `Rotated ${nextMod.name} 90° (${nextMod.length}×${nextMod.width} m)`,
+  };
+}
+
 function findZoneMatch(
   design: HabitatDesign,
   opts: { targetZoneId?: unknown; targetZoneType?: unknown; targetZoneName?: unknown }
@@ -354,7 +505,21 @@ function findZoneMatch(
   }
   const zType = normalizeZoneType(opts.targetZoneType ?? opts.targetZoneName);
   if (zType) {
-    return design.zones.find((z) => z.type === zType);
+    const matches = design.zones.filter((z) => z.type === zType);
+    if (matches.length <= 1) return matches[0];
+    // When multiple zones of the same type exist (e.g. primary + backup), prefer any undersized or conflicted one first
+    const minReq = getZoneMinimumRequirements(
+      zType,
+      Math.max(1, design.mission.crewSize),
+      Math.max(7, design.mission.durationDays)
+    );
+    const undersized = matches.find(
+      (z) =>
+        z.length * z.width + 0.05 < minReq.minAreaM2 ||
+        (zType === 'storage' && z.length * z.width * z.height + 0.1 < minReq.minVolumeM3)
+    );
+    if (undersized) return undersized;
+    return matches[0];
   }
   return undefined;
 }
@@ -1671,13 +1836,18 @@ export function improveAllHabitatConflicts(
           h: 2.05,
           extra: { powerOutputKw: Number(Math.max(4, reqPowerKw * 0.6).toFixed(1)) },
         },
-        {
-          type: 'food',
-          label: 'Backup Galley Station',
-          l: 2.0,
-          w: 1.65,
-          h: 2.2,
-        },
+        (() => {
+          const foodReq = getZoneMinimumRequirements('food', crew, days);
+          const fw = 1.9;
+          const fl = Number(Math.max(2.05, (foodReq.minAreaM2 + 0.35) / fw).toFixed(2));
+          return {
+            type: 'food' as ZoneType,
+            label: 'Backup Galley Station',
+            l: fl,
+            w: fw,
+            h: 2.2,
+          };
+        })(),
       ];
 
       const spofBackups: string[] = [];
@@ -1814,6 +1984,98 @@ export function improveAllHabitatConflicts(
   };
 }
 
+/**
+ * Full score-maximization solver: ensures multi-module redundancy (adding a backup module if single-module),
+ * resolves all conflicts, eliminates all SPOFs, and ensures generous personal habitable volume (>= 1.25x target).
+ */
+export function maximizeScoreDesign(
+  baseDesign: HabitatDesign
+): { design: HabitatDesign; executedSteps: string[] } {
+  let working = structuredClone(baseDesign);
+  const steps: string[] = [];
+
+  const activeMods = working.modules.filter((m) => !m.damaged && !m.isolated);
+  if (activeMods.length === 1) {
+    const primary = activeMods[0];
+    const backupShape = pickPreferredModuleShape(working);
+    const backupLen =
+      backupShape === 'spherical'
+        ? 7.0
+        : backupShape === 'square'
+        ? Math.max(6.8, Number((primary.length * 0.72).toFixed(1)))
+        : Math.max(8.5, Number((primary.length * 0.85).toFixed(1)));
+    const backupWid =
+      backupShape === 'spherical' || backupShape === 'square'
+        ? backupLen
+        : Math.max(4.6, primary.width);
+    const backupHei = backupShape === 'spherical' ? backupLen : Math.max(4.6, primary.height);
+    const backupMod: ModuleSpec = {
+      id: `mod-backup-${Date.now().toString(36).slice(-4)}`,
+      name: `Module ${String.fromCharCode(64 + working.modules.length + 1)}`,
+      shape: backupShape,
+      length: backupLen,
+      width: backupWid,
+      height: backupHei,
+      x: Number((primary.x + primary.length / 2 + backupLen / 2 + 2.0).toFixed(2)),
+      y: 0,
+      z: primary.z,
+    };
+    working.modules.push(backupMod);
+    working.mission.shape = 'modular';
+    applyRepositionModule(working, backupMod.id, primary.id, 'right', 2.0, true);
+    working.hatches.push({
+      id: `hatch-${backupMod.id}-exit`,
+      moduleId: backupMod.id,
+      name: `${backupMod.name} External Exit`,
+      kind: 'external_exit',
+      wall: 'east',
+      offset: 0,
+      width: 1.2,
+      clearanceDepth: 1.2,
+      status: 'open',
+    });
+    steps.push(`Added ${backupMod.name} (${backupShape}) for dual-module resilience`);
+  }
+
+  const improved = improveAllHabitatConflicts(working, { scope: 'all_conflicts' });
+  working = improved.design;
+  steps.push(...improved.executedSteps);
+
+  // Lift NHV margin toward >= 1.38x required and keep floor utilization <= 76% so Space & Volume hits 100%
+  let evalNow = evaluateHabitatDesign(working);
+  const totalUsableFloor = working.modules
+    .filter((m) => !m.damaged && !m.isolated)
+    .reduce((s, m) => {
+      const env = getModuleUsableEnvelope(m);
+      return s + env.halfLength * 2 * (env.halfWidth * 2);
+    }, 0);
+  const totalZoneFloor = working.zones.reduce((s, z) => s + z.length * z.width, 0);
+  const crowdedFloor = totalUsableFloor > 0 && totalZoneFloor / totalUsableFloor > 0.76;
+
+  if (evalNow.nhvPerCrewM3 < evalNow.requiredNhvPerCrewM3 * 1.38 || crowdedFloor) {
+    const targetNhvRatio = (evalNow.requiredNhvPerCrewM3 * 1.4) / Math.max(1, evalNow.nhvPerCrewM3);
+    const targetFloorRatio = crowdedFloor
+      ? (totalZoneFloor / 0.72) / Math.max(1, totalUsableFloor)
+      : 1;
+    const ratio = Math.min(1.42, Math.max(1.08, Math.sqrt(Math.max(targetNhvRatio, targetFloorRatio))));
+    for (const m of working.modules.filter((mod) => !mod.damaged && !mod.isolated)) {
+      expandModuleWithNeighbors(
+        working,
+        m.id,
+        Number((m.length * ratio).toFixed(1)),
+        Number((m.width * Math.min(1.22, ratio)).toFixed(1)),
+        Math.max(m.height, 4.6)
+      );
+      repackModuleZonesCleanly(working, m.id);
+    }
+    const postImprove = improveAllHabitatConflicts(working, { scope: 'all_conflicts' });
+    working = postImprove.design;
+    steps.push('Expanded usable volume margin and re-balanced interiors for peak score');
+  }
+
+  return { design: working, executedSteps: steps };
+}
+
 export function buildAssistantContext(
   design: HabitatDesign,
   score: ScoreSummary,
@@ -1894,27 +2156,35 @@ export function buildAssistantContext(
       offset: h.offset,
       status: h.status,
     })),
-    zones: design.zones.map((z) => ({
-      id: z.id,
-      name: z.name,
-      type: z.type,
-      moduleId: z.moduleId,
-      moduleName: moduleNameById.get(z.moduleId) ?? z.moduleId,
-      x: z.x,
-      z: z.z,
-      length: z.length,
-      width: z.width,
-      height: z.height,
-      rotationDeg: z.rotationDeg,
-      locked: Boolean(z.locked),
-      stackedLevels: z.berthConfig?.stackedLevels,
-      workstations: z.workstations,
-      exerciseStations: z.exerciseStations,
-      hygieneUnits: z.hygieneUnits,
-      medicalPositions: z.medicalPositions,
-      supportedCrewRating: z.supportedCrewRating,
-      powerOutputKw: z.powerOutputKw,
-    })),
+    zones: design.zones.map((z) => {
+      const rep = score.zoneReports.find((r) => r.zoneId === z.id);
+      return {
+        id: z.id,
+        name: z.name,
+        type: z.type,
+        moduleId: z.moduleId,
+        moduleName: moduleNameById.get(z.moduleId) ?? z.moduleId,
+        x: z.x,
+        z: z.z,
+        length: z.length,
+        width: z.width,
+        height: z.height,
+        rotationDeg: z.rotationDeg,
+        locked: Boolean(z.locked),
+        floorAreaM2: rep?.floorAreaM2 ?? Number((z.length * z.width).toFixed(1)),
+        minRequiredAreaM2: rep?.minRequiredAreaM2,
+        grossVolumeM3: rep?.grossVolumeM3 ?? Number((z.length * z.width * z.height).toFixed(1)),
+        minRequiredVolumeM3: rep?.minRequiredVolumeM3,
+        capacityStatus: rep?.status,
+        stackedLevels: z.berthConfig?.stackedLevels,
+        workstations: z.workstations,
+        exerciseStations: z.exerciseStations,
+        hygieneUnits: z.hygieneUnits,
+        medicalPositions: z.medicalPositions,
+        supportedCrewRating: z.supportedCrewRating,
+        powerOutputKw: z.powerOutputKw,
+      };
+    }),
     issues: score.issues.map((i) => ({
       id: i.id,
       ruleId: i.ruleId,
@@ -2134,38 +2404,21 @@ function answerHabitatQuestion(
   // 1. Questions asking about conflicts / issues / problems / "what are the 7 conflicts?"
   if (/(?:conflict|issue|problem|wrong|error|warning|spof|single point|fail)/.test(lower)) {
     if (conflicts.length === 0) {
-      return `There are currently 0 active conflicts! Your overall score is ${score.overallScore}% (${score.status}) across ${design.modules.length} module(s).`;
+      return `0 conflicts (${score.overallScore}% ${score.status}).`;
     }
-    const header = `There are ${conflicts.length} active conflict${conflicts.length === 1 ? '' : 's'} (plus note: if multiple single points of failure exist across modules, the top ones rotate into the score panel until resolved):`;
     const list = conflicts
-      .map((c, idx) => `${idx + 1}. [${c.severity.toUpperCase()}] ${c.title} — ${c.detail}`)
+      .map((c, idx) => `${idx + 1}. ${c.title} (${c.severity})`)
       .join('\n');
-    return `${header}\n${list}\n\nSay "improve and fix all conflicts" if you want me to solve all of them automatically.`;
+    return `${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'}:\n${list}`;
   }
 
   // 2. Questions asking about a specific module ("tell me about Module B", "what is in Module A?")
   if (modRefs.length > 0 && zoneTypes.length === 0) {
     const mod = modRefs[0];
     const modZones = design.zones.filter((z) => z.moduleId === mod.id);
-    const conns = design.connections
-      .filter((c) => c.fromModuleId === mod.id || c.toModuleId === mod.id)
-      .map((c) => {
-        const other = design.modules.find((m) => m.id === (c.fromModuleId === mod.id ? c.toModuleId : c.fromModuleId));
-        return `${other?.name ?? 'module'} (${c.tunnelLength}m tunnel, ${c.status})`;
-      });
-    const modConflicts = conflicts.filter(
-      (c) =>
-        c.title.toLowerCase().includes(mod.name.toLowerCase()) ||
-        c.detail.toLowerCase().includes(mod.name.toLowerCase())
-    );
-    return [
-      `${mod.name} is a ${mod.shape} hull measuring ${mod.length} × ${mod.width} × ${mod.height} m, centered at (${mod.x}, ${mod.z}).`,
-      `Contains ${modZones.length} room(s): ${modZones.map((z) => `${z.name} (${z.length}×${z.width}m)`).join(', ') || 'none'}.`,
-      `Connections: ${conns.join(', ') || 'none'}.`,
-      modConflicts.length > 0
-        ? `Conflicts here: ${modConflicts.map((c) => c.title).join('; ')}.`
-        : 'No conflicts directly reference this module.',
-    ].join('\n');
+    return `${mod.name}: ${mod.shape}, ${mod.length}×${mod.width}×${mod.height}m at (${mod.x}, ${mod.z}). Zones: ${
+      modZones.map((z) => z.name).join(', ') || 'none'
+    }.`;
   }
 
   // 3. Questions asking about a specific zone/subsystem ("how is sleep?", "check storage")
@@ -2173,49 +2426,31 @@ function answerHabitatQuestion(
     const zt = zoneTypes[0];
     const zones = design.zones.filter((z) => z.type === zt);
     if (zones.length === 0) {
-      return `There is currently no ${ZONE_CATALOG[zt].label} zone placed in the habitat.`;
+      return `No ${ZONE_CATALOG[zt].label} placed.`;
     }
-    const zLines = zones.map((z) => {
-      const m = design.modules.find((mod) => mod.id === z.moduleId);
-      return `${z.name} in ${m?.name ?? 'module'}: ${z.length} × ${z.width} × ${z.height} m at (${z.x}, ${z.z})`;
-    });
-    const req = getZoneMinimumRequirements(zt, design.mission.crewSize, design.mission.durationDays);
-    const zConflicts = conflicts.filter(
-      (c) =>
-        c.title.toLowerCase().includes(ZONE_CATALOG[zt].shortLabel.toLowerCase()) ||
-        c.detail.toLowerCase().includes(ZONE_CATALOG[zt].shortLabel.toLowerCase())
-    );
-    return [
-      zLines.join('\n'),
-      `Mission guideline (${design.mission.crewSize} crew, ${design.mission.durationDays}d): ${req.benchmarkLabel}.`,
-      zConflicts.length > 0
-        ? `Active conflict(s): ${zConflicts.map((c) => `${c.title} (${c.detail})`).join('; ')}.`
-        : `No active conflicts directly targeting ${ZONE_CATALOG[zt].label}.`,
-    ].join('\n');
+    return zones
+      .map((z) => {
+        const m = design.modules.find((mod) => mod.id === z.moduleId);
+        return `${z.name} in ${m?.name ?? 'module'}: ${z.length}×${z.width}m.`;
+      })
+      .join('\n');
   }
 
   // 4. Questions about modules list, score, metrics, or why repeats didn't change
   if (/\b(?:score|metric|rating|nhv|volume|pass rate|status|summary|why)\b/.test(lower)) {
     const sorted = [...score.categories].sort((a, b) => a.score - b.score);
     const weak = sorted[0];
-    return [
-      `Overall score is ${score.overallScore}% (${score.status}) — Normal Ops ${score.normalOpsScore}% | Emergency Resilience ${score.emergencyResilienceScore}%.`,
-      `Weakest category: ${weak?.label ?? 'Capacity'} (${weak?.score ?? 0}%). Personal volume is ${score.nhvPerCrewM3.toFixed(1)} m³/crew (target ${score.requiredNhvPerCrewM3.toFixed(1)} m³).`,
-      `There ${conflicts.length === 1 ? 'is 1 active conflict' : `are ${conflicts.length} active conflicts`}${conflicts.length > 0 ? `: ${conflicts.slice(0, 3).map((c) => c.title).join('; ')}.` : '.'}`,
-    ].join('\n');
+    return `Score: ${score.overallScore}% (${score.status}) · ${conflicts.length} conflict(s). Weakest: ${weak?.label ?? 'Capacity'} (${weak?.score ?? 0}%).`;
   }
 
   if (/\bmodules?\b/.test(lower)) {
     return design.modules
-      .map((m) => {
-        const count = design.zones.filter((z) => z.moduleId === m.id).length;
-        return `• ${m.name} (${m.shape}): ${m.length}×${m.width}×${m.height} m at (${m.x}, ${m.z}) — ${count} room(s)`;
-      })
+      .map((m) => `${m.name}: ${m.length}×${m.width}×${m.height}m (${m.shape})`)
       .join('\n');
   }
 
   // General chatbot fallback for unrecognized direct questions
-  return `Here is the live snapshot: ${score.overallScore}% (${score.status}), ${design.modules.length} module(s), and ${conflicts.length} active conflict${conflicts.length === 1 ? '' : 's'}. Ask e.g. "what are the ${conflicts.length || 'active'} conflicts?", "check Module B", or say "improve and fix all conflicts" to resolve them.`;
+  return `Score: ${score.overallScore}% (${score.status}), ${design.modules.length} module(s), ${conflicts.length} conflict(s).`;
 }
 
 /**
@@ -2357,10 +2592,22 @@ export function parseLocalFallbackActions(
           (modRefs.length === 0 && zoneTypes.length === 0))) ||
       lower.startsWith('please execute this recommendation');
 
+    // 2b. Explicit score maximization / point boost
+    if (
+      /\b(?:max(?:imize)?|boost|increase|raise|higher)\b/.test(lower) &&
+      /\b(?:score|points?|rating|grade|optimal)\b/.test(lower) &&
+      !hasSpecificModEdit
+    ) {
+      actions.push({ type: 'maximize_score' });
+      replies.push('Maximized layout score and module redundancy');
+      hasImproveAll = true;
+      continue;
+    }
+
     if (asksGlobalImprove && !hasSpecificModEdit && zoneTypes.length === 0) {
       if (!hasImproveAll) {
         actions.push({ type: 'improve_all' });
-        replies.push('Ran full conflict resolution and module/room upgrades');
+        replies.push('Resolved conflicts and upgraded modules');
         hasImproveAll = true;
       }
       continue;
@@ -2373,7 +2620,7 @@ export function parseLocalFallbackActions(
         moduleAId: modRefs[0].id,
         moduleBId: modRefs[1].id,
       });
-      replies.push(`Swapped positions of ${modRefs[0].name} and ${modRefs[1].name}`);
+      replies.push(`Swapped ${modRefs[0].name} and ${modRefs[1].name}`);
       continue;
     }
 
@@ -2384,38 +2631,66 @@ export function parseLocalFallbackActions(
         zoneAType: zoneTypes[0],
         zoneBType: zoneTypes[1],
       });
-      replies.push(`Swapped ${ZONE_CATALOG[zoneTypes[0]].label} with ${ZONE_CATALOG[zoneTypes[1]].label}`);
+      replies.push(`Swapped ${ZONE_CATALOG[zoneTypes[0]].label} and ${ZONE_CATALOG[zoneTypes[1]].label}`);
       continue;
     }
 
-    // 5. Add a new module (supports dimensions + shape + side + gap + name in the same clause)
+    // 5. Add a new module (supports dimensions + shape + side + gap + name + zones inside in the same clause)
     if (
       (lower.includes('add') || lower.includes('create') || lower.includes('new')) &&
-      /\bmodule\b/.test(lower) &&
-      zoneTypes.length === 0
+      /\bmodule\b/.test(lower)
     ) {
-      const shape = shapeMatch ?? 'cylindrical';
-      const side = normalizeAttachSide(dir) ?? 'right';
+      const requestedShape = shapeMatch ?? 'auto';
+      const resolvedPreviewShape = pickPreferredModuleShape(design, requestedShape, zoneTypes);
+      const explicitSide = normalizeAttachSide(dir);
       const gap = gapMatch ? Number(gapMatch[1] ?? gapMatch[2]) : 2.0;
       const newName = renameMatch ? renameMatch[1].trim() : undefined;
       actions.push({
         type: 'add_module',
-        shape,
-        side,
+        shape: requestedShape,
+        ...(explicitSide ? { side: explicitSide } : {}),
         gap,
         attached: !lower.includes('detach') && !lower.includes('standalone') && !lower.includes('unattached'),
         anchorModuleId: modRefs[0]?.id,
+        ...(dimsMatch
+          ? {
+              length: Number(dimsMatch[1]),
+              width: Number(dimsMatch[2]),
+              ...(dimsMatch[3] ? { height: Number(dimsMatch[3]) } : {}),
+            }
+          : {
+              ...(lenOnlyMatch ? { length: Number(lenOnlyMatch[1]) } : {}),
+              ...(widOnlyMatch ? { width: Number(widOnlyMatch[1]) } : {}),
+              ...(heiOnlyMatch ? { height: Number(heiOnlyMatch[1]) } : {}),
+            }),
         ...(newName ? { name: newName } : {}),
+        ...(zoneTypes.length > 0
+          ? {
+              zones: zoneTypes.map((zt) => ({ zoneType: zt })),
+            }
+          : {}),
       });
-      replies.push(`Added a new ${shape} module on the ${side}`);
+      replies.push(
+        `Added ${resolvedPreviewShape} module${explicitSide ? ` on ${explicitSide}` : ''}${zoneTypes.length > 0 ? ` with ${zoneTypes.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}` : ''}`
+      );
       continue;
     }
 
-    // 6. Compound / Multi-attribute Module Modifications (resize + shape + rename + isolate + shift + reposition + add exit)
+    // 6. Rotate module 90° ("rotate Module A", "turn Module B sideways")
+    if (modRefs.length >= 1 && zoneTypes.length === 0 && /\b(?:rotate|turn sideways|flip orientation)\b/.test(lower)) {
+      actions.push({
+        type: 'rotate_module',
+        targetModuleId: modRefs[0].id,
+      });
+      replies.push(`Rotated ${modRefs[0].name} 90°`);
+      continue;
+    }
+
+    // 7. Compound / Multi-attribute Module Modifications (resize + shape + rename + isolate + shift + reposition + add exit)
     if (
       modRefs.length >= 1 &&
       zoneTypes.length === 0 &&
-      /(move|put|place|shift|reposition|slide|detach|disconnect|attach|connect|resize|make|change|set|expand|shrink|widen|lengthen|bigger|larger|smaller|position|rename|name|call|convert|turn|isolate|repair|restore|delete|remove|exit|hatch|door)/.test(
+      /(move|put|place|shift|reposition|slide|detach|disconnect|attach|connect|resize|make|change|set|expand|shrink|widen|lengthen|bigger|larger|smaller|position|side|rename|name|call|convert|turn|isolate|repair|restore|delete|remove|exit|hatch|door)/.test(
         lower
       )
     ) {
@@ -2582,30 +2857,37 @@ export function parseLocalFallbackActions(
     }
 
     // 10. Zone add / delete / move / resize / rotate
-    const activeZoneType =
-      zoneTypes[0] ??
-      (lastZoneType && /\b(?:it|that zone|that room|this room)\b/.test(lower) ? lastZoneType : undefined);
-    if (activeZoneType) {
-      const zType = activeZoneType;
-      if (lower.includes('add') || lower.includes('create') || lower.includes('new')) {
-        actions.push({
-          type: 'add_zone',
-          zoneType: zType,
-          targetModuleId: modRefs[0]?.id,
-          length: dimsMatch ? Number(dimsMatch[1]) : undefined,
-          width: dimsMatch ? Number(dimsMatch[2]) : undefined,
-          moveDirection: dir ?? undefined,
-        });
-        replies.push(`Added ${ZONE_CATALOG[zType].label}`);
+    const activeZoneTypes: ZoneType[] =
+      zoneTypes.length > 0
+        ? zoneTypes
+        : lastZoneType && /\b(?:it|that zone|that room|this room)\b/.test(lower)
+        ? [lastZoneType]
+        : [];
+    if (activeZoneTypes.length > 0) {
+      const zType = activeZoneTypes[0];
+      if (lower.includes('add') || lower.includes('create') || lower.includes('new') || lower.includes('put') || lower.includes('place')) {
+        for (const zt of activeZoneTypes) {
+          actions.push({
+            type: 'add_zone',
+            zoneType: zt,
+            targetModuleId: modRefs[0]?.id,
+            length: activeZoneTypes.length === 1 && dimsMatch ? Number(dimsMatch[1]) : undefined,
+            width: activeZoneTypes.length === 1 && dimsMatch ? Number(dimsMatch[2]) : undefined,
+            moveDirection: dir ?? undefined,
+          });
+        }
+        replies.push(`Added ${activeZoneTypes.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
         continue;
       }
       if (lower.includes('delete') || lower.includes('remove')) {
-        actions.push({ type: 'delete_zone', targetZoneType: zType });
-        replies.push(`Removed ${ZONE_CATALOG[zType].label}`);
+        for (const zt of activeZoneTypes) {
+          actions.push({ type: 'delete_zone', targetZoneType: zt });
+        }
+        replies.push(`Removed ${activeZoneTypes.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
         continue;
       }
 
-      const existing = design.zones.find((z) => z.type === zType);
+      const existing = findZoneMatch(design, { targetZoneType: zType }) ?? design.zones.find((z) => z.type === zType);
       const patch: Record<string, unknown> = {};
       if (modRefs[0]) patch.targetModuleId = modRefs[0].id;
       if (lower.includes('rotate')) {
@@ -2614,11 +2896,29 @@ export function parseLocalFallbackActions(
       if (dimsMatch) {
         patch.length = Number(dimsMatch[1]);
         patch.width = Number(dimsMatch[2]);
-      } else if (lower.includes('bigger') || lower.includes('larger') || lower.includes('expand') || lower.includes('increase')) {
-        patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
-        patch.width = Number(((existing?.width ?? 2.2) + 0.4).toFixed(2));
-      } else if (lower.includes('smaller') || lower.includes('shrink')) {
-        patch.length = Number(Math.max(1.4, (existing?.length ?? 2.6) - 0.5).toFixed(2));
+        if (dimsMatch[3]) patch.height = Number(dimsMatch[3]);
+      } else {
+        if (lenOnlyMatch) patch.length = Number(lenOnlyMatch[1]);
+        if (widOnlyMatch) patch.width = Number(widOnlyMatch[1]);
+        if (heiOnlyMatch) patch.height = Number(heiOnlyMatch[1]);
+        if (
+          /\b(?:requirement|minimum|required|fix|undersized|too small|enough|meet)\b/.test(lower)
+        ) {
+          patch.meetRequirement = true;
+        } else if (lower.includes('bigger') || lower.includes('larger') || lower.includes('expand') || lower.includes('increase')) {
+          patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
+          patch.width = Number(((existing?.width ?? 2.2) + 0.4).toFixed(2));
+        } else if (lower.includes('longer') || lower.includes('lengthen')) {
+          patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
+        } else if (lower.includes('wider') || lower.includes('widen')) {
+          patch.width = Number(((existing?.width ?? 2.2) + 0.5).toFixed(2));
+        } else if (lower.includes('taller')) {
+          patch.height = Number(Math.min(4.2, (existing?.height ?? 2.2) + 0.3).toFixed(2));
+        } else if (lower.includes('shorter')) {
+          patch.height = Number(Math.max(1.6, (existing?.height ?? 2.2) - 0.3).toFixed(2));
+        } else if (lower.includes('smaller') || lower.includes('shrink')) {
+          patch.length = Number(Math.max(1.4, (existing?.length ?? 2.6) - 0.5).toFixed(2));
+        }
       }
       if (zType === 'sleep' && (lower.includes('stack') || lower.includes('bunk') || lower.includes('bed') || lower.includes('fix'))) {
         patch.stackedLevels = 2;
@@ -2637,16 +2937,16 @@ export function parseLocalFallbackActions(
       } else if (dir) {
         patch.moveDirection = dir;
       }
-      if (zoneTypes.length >= 2) {
+      if (activeZoneTypes.length >= 2) {
         if (lower.includes('away') || lower.includes('far') || lower.includes('separate')) {
-          patch.awayFromZoneType = zoneTypes[1];
+          patch.awayFromZoneType = activeZoneTypes[1];
         } else if (lower.includes('near') || lower.includes('next') || lower.includes('close') || lower.includes('beside')) {
-          patch.nearZoneType = zoneTypes[1];
+          patch.nearZoneType = activeZoneTypes[1];
         }
       }
       if (Object.keys(patch).length > 0) {
         actions.push({ type: 'update_zone', targetZoneType: zType, patch });
-        replies.push(`Updated ${ZONE_CATALOG[zType].label}`);
+        replies.push(`Updated ${ZONE_CATALOG[zType].shortLabel}`);
         continue;
       }
     }
@@ -2656,13 +2956,13 @@ export function parseLocalFallbackActions(
     return {
       actions: [],
       reply:
-        'You can ask me specific questions (like "what are the 7 conflicts?" or "check Module B"), ask for a diagnosis, or tell me to edit modules/rooms or resolve all conflicts.',
+        'Try commands like "add 10x5 module north of Module A", "resize Module B to 9x5", "add medical to Module B", or "boost score".',
       showDiagnosticCards: false,
     };
   }
   return {
     actions,
-    reply: `${replies.join('; ')}. Changes are live in the viewport.`,
+    reply: `${replies.join('; ')}.`,
     showDiagnosticCards: false,
   };
 }
@@ -2721,7 +3021,20 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         const res = applyRepositionModule(workingDesign, targetMod.id, anchorMod.id, side, gap, attached);
         if (res.ok) {
           focusModuleId = targetMod.id;
-              executedDescriptions.push(res.desc);
+          executedDescriptions.push(res.desc);
+        }
+      }
+    } else if (action.type === 'rotate_module') {
+      const targetMod =
+        findModuleMatch(workingDesign, {
+          targetModuleId: action.targetModuleId,
+          targetModuleName: action.targetModuleName,
+        }) ?? workingDesign.modules[0];
+      if (targetMod) {
+        const res = rotateModule90(workingDesign, targetMod.id);
+        if (res.ok) {
+          focusModuleId = targetMod.id;
+          executedDescriptions.push(res.desc);
         }
       }
     } else if (action.type === 'swap_modules') {
@@ -2863,12 +3176,12 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         continue;
       }
 
-      const targetMod =
+      let targetMod =
         findModuleMatch(workingDesign, {
           targetModuleId: patch.targetModuleId,
           targetModuleName: patch.targetModuleName,
         }) ?? workingDesign.modules.find((m) => m.id === target.moduleId);
-      const nextModId = targetMod?.id ?? target.moduleId;
+      let nextModId = targetMod?.id ?? target.moduleId;
       const modChanged = nextModId !== target.moduleId;
 
       const updated: ZoneSpec = {
@@ -2877,16 +3190,28 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       };
       if (typeof patch.name === 'string' && patch.name.trim()) updated.name = patch.name.trim();
       if (typeof patch.length === 'number' && patch.length > 0.6) {
-        const maxL = targetMod ? Math.max(1.2, targetMod.length - 0.4) : 12;
-        updated.length = Number(Math.min(maxL, Math.max(1.0, patch.length)).toFixed(2));
+        updated.length = Number(Math.min(18, Math.max(0.8, patch.length)).toFixed(2));
       }
       if (typeof patch.width === 'number' && patch.width > 0.6) {
-        const maxW = targetMod ? Math.max(1.2, targetMod.width - 0.4) : 8;
-        updated.width = Number(Math.min(maxW, Math.max(1.0, patch.width)).toFixed(2));
+        updated.width = Number(Math.min(12, Math.max(0.8, patch.width)).toFixed(2));
       }
       if (typeof patch.height === 'number' && patch.height > 1.0) {
-        const maxH = targetMod ? Math.max(1.4, targetMod.height - 0.25) : 6;
+        const modEnv = targetMod ? getModuleUsableEnvelope(targetMod) : null;
+        const maxH = modEnv ? Math.max(1.4, modEnv.maxHeight) : 6;
         updated.height = Number(Math.min(maxH, Math.max(1.4, patch.height)).toFixed(2));
+      }
+      if (patch.meetRequirement === true) {
+        const crew = Math.max(1, workingDesign.mission.crewSize);
+        const days = Math.max(7, workingDesign.mission.durationDays);
+        const minReq = getZoneMinimumRequirements(updated.type, crew, days);
+        const modEnv = targetMod ? getModuleUsableEnvelope(targetMod) : null;
+        const capH = modEnv ? Math.max(1.8, modEnv.maxHeight) : 2.6;
+        updated.height = Number(Math.min(capH, Math.max(updated.height, 2.25)).toFixed(2));
+        const reqArea = Math.max(minReq.minAreaM2 + 0.3, (minReq.minVolumeM3 + 0.5) / updated.height);
+        if (updated.length * updated.width + 0.05 < reqArea) {
+          updated.width = Number(Math.max(updated.width, Math.min(2.4, Math.sqrt(reqArea * 0.72))).toFixed(2));
+          updated.length = Number(Math.max(updated.length, reqArea / updated.width).toFixed(2));
+        }
       }
       if (
         patch.rotationDeg === 0 ||
@@ -2914,6 +3239,21 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       if (typeof patch.supportedCrewRating === 'number') updated.supportedCrewRating = Math.max(1, Math.round(patch.supportedCrewRating));
       if (typeof patch.powerOutputKw === 'number') updated.powerOutputKw = Math.max(0.5, Number(patch.powerOutputKw.toFixed(1)));
 
+      // If requested zone footprint exceeds the parent module envelope, expand the parent module cleanly first
+      if (targetMod) {
+        const eff = getEffectiveDimensions(updated);
+        const env = getModuleUsableEnvelope(targetMod);
+        if (eff.effLength > env.halfLength * 2 - 0.12 || eff.effWidth > env.halfWidth * 2 - 0.12) {
+          targetMod = expandModuleWithNeighbors(
+            workingDesign,
+            nextModId,
+            Math.max(targetMod.length, eff.effLength + 1.4),
+            Math.max(targetMod.width, eff.effWidth + 1.3),
+            targetMod.height
+          ) ?? targetMod;
+        }
+      }
+
       const hasAbsCoords = typeof patch.x === 'number' || typeof patch.z === 'number';
       const hasRelShift = typeof patch.dx === 'number' || typeof patch.dz === 'number';
       const nearZoneType = normalizeZoneType(patch.nearZoneType);
@@ -2924,6 +3264,8 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       const awayZone = awayZoneType
         ? workingDesign.zones.find((z) => z.type === awayZoneType && z.id !== updated.id)
         : undefined;
+
+      let needsModuleRepack = false;
 
       if (hasAbsCoords || hasRelShift) {
         const wantX =
@@ -2943,6 +3285,8 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
           if (nearest) {
             updated.x = nearest.x;
             updated.z = nearest.z;
+          } else {
+            needsModuleRepack = true;
           }
         }
       } else if (
@@ -2966,6 +3310,8 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         if (spot) {
           updated.x = spot.x;
           updated.z = spot.z;
+        } else {
+          needsModuleRepack = true;
         }
       } else if (targetMod) {
         const inside = isZoneInsideModule(updated, targetMod).valid;
@@ -2988,16 +3334,48 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
             if (safeSpot) {
               updated.x = safeSpot.x;
               updated.z = safeSpot.z;
+            } else {
+              needsModuleRepack = true;
             }
           }
         }
       }
 
       workingDesign.zones = workingDesign.zones.map((z) => (z.id === updated.id ? updated : z));
-      focusZoneId = updated.id;
-      focusModuleId = updated.moduleId;
+
+      // If the enlarged/moved zone couldn't fit alongside existing rooms, cleanly repack & expand the module (or add a module if still tight)
+      if (needsModuleRepack) {
+        const repacked = repackModuleZonesCleanly(workingDesign, nextModId);
+        if (!repacked) {
+          const fallbackHost = workingDesign.modules.find((m) => m.id !== nextModId && !m.damaged && !m.isolated);
+          if (fallbackHost) {
+            const altSpot = findBestPlacementWithScore(
+              workingDesign,
+              fallbackHost.id,
+              updated.type,
+              updated.length,
+              updated.width,
+              updated.height,
+              updated.id
+            );
+            if (altSpot) {
+              updated.moduleId = fallbackHost.id;
+              updated.x = altSpot.x;
+              updated.z = altSpot.z;
+              nextModId = fallbackHost.id;
+              workingDesign.zones = workingDesign.zones.map((z) => (z.id === updated.id ? updated : z));
+            }
+          }
+        }
+        const finalMod = workingDesign.modules.find((m) => m.id === nextModId);
+        targetMod = finalMod ?? targetMod;
+      }
+
+      const finalZone = workingDesign.zones.find((z) => z.id === updated.id) ?? updated;
+      focusZoneId = finalZone.id;
+      focusModuleId = finalZone.moduleId;
       executedDescriptions.push(
-        `Updated ${updated.name} (${updated.length}×${updated.width} m at (${updated.x}, ${updated.z}) in ${targetMod?.name ?? 'module'})`
+        `Updated ${finalZone.name} (${finalZone.length}×${finalZone.width}×${finalZone.height} m in ${targetMod?.name ?? 'module'})`
       );
     } else if (action.type === 'add_zone') {
       const zType = normalizeZoneType(action.zoneType) ?? 'sleep';
@@ -3033,9 +3411,12 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         length: l,
         width: w,
         height: h,
-        rotationDeg: 0,
+        rotationDeg:
+          action.rotationDeg === 90 || action.rotationDeg === 180 || action.rotationDeg === 270
+            ? action.rotationDeg
+            : 0,
       };
-      const spot =
+      let spot =
         typeof action.x === 'number' || typeof action.z === 'number'
           ? findNearestValidPlacement(
               workingDesign,
@@ -3055,6 +3436,33 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
               typeof action.moveDirection === 'string' ? action.moveDirection : undefined
             );
 
+      if (!spot) {
+        repackModuleZonesCleanly(workingDesign, mod.id);
+        spot = findBestPlacementWithScore(
+          workingDesign,
+          mod.id,
+          zType,
+          l,
+          w,
+          h,
+          undefined,
+          typeof action.moveDirection === 'string' ? action.moveDirection : undefined
+        );
+      }
+      if (!spot) {
+        const currentMod = workingDesign.modules.find((m) => m.id === mod.id) ?? mod;
+        expandModuleWithNeighbors(
+          workingDesign,
+          mod.id,
+          currentMod.length + l + 0.8,
+          Math.max(currentMod.width, w + 1.4),
+          Math.max(currentMod.height, h + 0.5)
+        );
+        repackModuleZonesCleanly(workingDesign, mod.id);
+        spot = findBestPlacementWithScore(workingDesign, mod.id, zType, l, w, h);
+      }
+
+      const stackedLvls = action.stackedLevels === 1 ? 1 : 2;
       const newZone: ZoneSpec = {
         ...draftZone,
         x: spot?.x ?? 0,
@@ -3066,18 +3474,36 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
                 berthWidth: 0.9,
                 berthHeight: 1.0,
                 accessClearance: 0.5,
-                allowStacking: true,
-                stackedLevels: 2,
+                allowStacking: stackedLvls === 2,
+                stackedLevels: stackedLvls,
               },
             }
           : {}),
-        ...(zType === 'life_support' ? { supportedCrewRating: workingDesign.mission.crewSize } : {}),
-        ...(zType === 'power' ? { powerOutputKw: workingDesign.mission.crewSize * 2 } : {}),
+        ...(typeof action.workstations === 'number' ? { workstations: Math.max(1, Math.round(action.workstations)) } : {}),
+        ...(typeof action.exerciseStations === 'number' ? { exerciseStations: Math.max(1, Math.round(action.exerciseStations)) } : {}),
+        ...(typeof action.hygieneUnits === 'number' ? { hygieneUnits: Math.max(1, Math.round(action.hygieneUnits)) } : {}),
+        ...(typeof action.medicalPositions === 'number' ? { medicalPositions: Math.max(1, Math.round(action.medicalPositions)) } : {}),
+        ...(zType === 'life_support'
+          ? {
+              supportedCrewRating:
+                typeof action.supportedCrewRating === 'number'
+                  ? Math.max(1, Math.round(action.supportedCrewRating))
+                  : workingDesign.mission.crewSize,
+            }
+          : {}),
+        ...(zType === 'power'
+          ? {
+              powerOutputKw:
+                typeof action.powerOutputKw === 'number'
+                  ? Math.max(0.5, Number(action.powerOutputKw.toFixed(1)))
+                  : workingDesign.mission.crewSize * 2,
+            }
+          : {}),
       };
       workingDesign.zones.push(newZone);
       focusZoneId = newZone.id;
       focusModuleId = mod.id;
-      executedDescriptions.push(`Added ${newZone.name} to ${mod.name} at (${newZone.x}, ${newZone.z})`);
+      executedDescriptions.push(`Added ${newZone.name} to ${mod.name}`);
     } else if (action.type === 'delete_zone') {
       const target = findZoneMatch(workingDesign, {
         targetZoneId: action.targetZoneId,
@@ -3088,14 +3514,17 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       workingDesign.zones = workingDesign.zones.filter((z) => z.id !== target.id);
       executedDescriptions.push(`Removed ${target.name}`);
     } else if (action.type === 'add_module') {
-      const shape: Exclude<HabitatShape, 'modular'> =
-        action.shape === 'rectangular' ||
-        action.shape === 'square' ||
-        action.shape === 'spherical' ||
-        action.shape === 'cylindrical'
-          ? action.shape
-          : 'cylindrical';
-      const side = normalizeAttachSide(action.side) ?? 'right';
+      const intendedZoneTypes: ZoneType[] = Array.isArray(action.zones)
+        ? action.zones
+            .map((z) =>
+              z && typeof z === 'object'
+                ? normalizeZoneType((z as Record<string, unknown>).zoneType ?? (z as Record<string, unknown>).type)
+                : null
+            )
+            .filter((z): z is ZoneType => z !== null)
+        : [];
+      const shape = pickPreferredModuleShape(workingDesign, action.shape, intendedZoneTypes);
+      const requestedSide = normalizeAttachSide(action.side);
       const gap = typeof action.gap === 'number' ? Math.max(0.4, Math.min(10, action.gap)) : 2.0;
       const attached = action.attached !== false;
       const anchor =
@@ -3104,16 +3533,54 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
           targetModuleName: action.anchorModuleName,
         }) ?? workingDesign.modules[workingDesign.modules.length - 1];
       const modIdx = workingDesign.modules.length + 1;
-      const newLen = shape === 'spherical' ? 7.0 : 8.5;
-      const newWid = shape === 'spherical' ? 7.0 : 4.6;
-      const newHei = shape === 'spherical' ? 7.0 : 4.6;
 
-      const pos = anchor
-        ? computeModulePositionForSide(anchor, { length: newLen, width: newWid }, side, gap)
-        : { x: 0, z: 0 };
+      let newLen =
+        typeof action.length === 'number' && action.length >= 3
+          ? Number(Math.min(24, action.length).toFixed(2))
+          : shape === 'spherical'
+          ? 7.0
+          : shape === 'square'
+          ? 6.8
+          : 8.5;
+      let newWid =
+        typeof action.width === 'number' && action.width >= 2.5
+          ? Number(Math.min(16, action.width).toFixed(2))
+          : shape === 'spherical' || shape === 'square'
+          ? newLen
+          : 4.8;
+      let newHei =
+        typeof action.height === 'number' && action.height >= 2.5
+          ? Number(Math.min(12, action.height).toFixed(2))
+          : shape === 'spherical'
+          ? newLen
+          : 4.8;
+      if (shape === 'spherical') {
+        newWid = newLen;
+        newHei = newLen;
+      }
+
+      const side: ModuleAttachSide = anchor
+        ? findClearAttachSide(
+            workingDesign,
+            anchor,
+            { length: newLen, width: newWid },
+            gap,
+            requestedSide
+          )
+        : requestedSide ?? 'right';
+
+      const pos =
+        typeof action.x === 'number' || typeof action.z === 'number'
+          ? {
+              x: typeof action.x === 'number' ? Number(action.x.toFixed(2)) : 0,
+              z: typeof action.z === 'number' ? Number(action.z.toFixed(2)) : 0,
+            }
+          : anchor
+          ? computeModulePositionForSide(anchor, { length: newLen, width: newWid }, side, gap)
+          : { x: 0, z: 0 };
 
       const newMod: ModuleSpec = {
-        id: `mod-${Date.now().toString(36)}`,
+        id: `mod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
         name:
           typeof action.name === 'string' && action.name.trim()
             ? action.name.trim()
@@ -3129,8 +3596,8 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       workingDesign.modules.push(newMod);
       workingDesign.mission.shape = 'modular';
 
-      if (anchor && attached) {
-        applyRepositionModule(workingDesign, newMod.id, anchor.id, side, gap, true);
+      if (anchor) {
+        applyRepositionModule(workingDesign, newMod.id, anchor.id, side, gap, attached);
       }
       workingDesign.hatches.push({
         id: `hatch-${newMod.id}-exit`,
@@ -3143,8 +3610,66 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         clearanceDepth: 1.2,
         status: 'open',
       });
+
+      // Optionally populate initial zones inside the newly added module
+      if (Array.isArray(action.zones)) {
+        for (const zReq of action.zones) {
+          if (!zReq || typeof zReq !== 'object') continue;
+          const zr = zReq as Record<string, unknown>;
+          const zt = normalizeZoneType(zr.zoneType ?? zr.type);
+          if (!zt) continue;
+          const cat = ZONE_CATALOG[zt];
+          const zl = typeof zr.length === 'number' && zr.length > 0.8 ? zr.length : cat.defaultLength;
+          const zw = typeof zr.width === 'number' && zr.width > 0.8 ? zr.width : cat.defaultWidth;
+          const zh = typeof zr.height === 'number' && zr.height > 1.2 ? zr.height : cat.defaultHeight;
+          let zSpot = findBestPlacementWithScore(
+            workingDesign,
+            newMod.id,
+            zt,
+            zl,
+            zw,
+            zh,
+            undefined,
+            typeof zr.moveDirection === 'string' ? zr.moveDirection : undefined
+          );
+          if (!zSpot) {
+            const cur = workingDesign.modules.find((m) => m.id === newMod.id) ?? newMod;
+            expandModuleWithNeighbors(workingDesign, newMod.id, cur.length + zl + 0.8, Math.max(cur.width, zw + 1.2));
+            repackModuleZonesCleanly(workingDesign, newMod.id);
+            zSpot = findBestPlacementWithScore(workingDesign, newMod.id, zt, zl, zw, zh);
+          }
+          workingDesign.zones.push({
+            id: `zone-${zt}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            moduleId: newMod.id,
+            type: zt,
+            name: typeof zr.name === 'string' && zr.name.trim() ? zr.name.trim() : cat.label,
+            x: zSpot?.x ?? 0,
+            y: 0,
+            z: zSpot?.z ?? 0,
+            length: zl,
+            width: zw,
+            height: zh,
+            rotationDeg: 0,
+            ...(zt === 'sleep'
+              ? {
+                  berthConfig: {
+                    berthLength: 2.0,
+                    berthWidth: 0.9,
+                    berthHeight: 1.0,
+                    accessClearance: 0.5,
+                    allowStacking: true,
+                    stackedLevels: 2,
+                  },
+                }
+              : {}),
+            ...(zt === 'life_support' ? { supportedCrewRating: workingDesign.mission.crewSize } : {}),
+            ...(zt === 'power' ? { powerOutputKw: workingDesign.mission.crewSize * 2 } : {}),
+          });
+        }
+      }
+
       focusModuleId = newMod.id;
-      executedDescriptions.push(`Added ${newMod.name} (${newMod.shape}) on the ${side} at (${newMod.x}, ${newMod.z})`);
+      executedDescriptions.push(`Added ${newMod.name} (${newMod.shape}, ${newMod.length}×${newMod.width}m) on ${side}`);
     } else if (action.type === 'update_module') {
       const mod =
         findModuleMatch(workingDesign, {
@@ -3156,9 +3681,17 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         action.patch && typeof action.patch === 'object'
           ? (action.patch as Record<string, unknown>)
           : {};
+      if (patch.rotate90 === true) {
+        const rotRes = rotateModule90(workingDesign, mod.id);
+        if (rotRes.ok) {
+          focusModuleId = mod.id;
+          executedDescriptions.push(rotRes.desc);
+        }
+        continue;
+      }
       const nextMod: ModuleSpec = { ...mod };
       if (typeof patch.name === 'string' && patch.name.trim()) nextMod.name = patch.name.trim();
-      if (typeof patch.length === 'number' && patch.length >= 3) nextMod.length = Number(Math.min(24, patch.length).toFixed(2));
+      if (typeof patch.length === 'number' && patch.length >= 3) nextMod.length = Number(Math.min(26, patch.length).toFixed(2));
       if (typeof patch.width === 'number' && patch.width >= 2.5) nextMod.width = Number(Math.min(16, patch.width).toFixed(2));
       if (typeof patch.height === 'number' && patch.height >= 2.5) nextMod.height = Number(Math.min(12, patch.height).toFixed(2));
       if (
@@ -3215,6 +3748,7 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         syncModuleConnections(workingDesign, nextMod.id);
 
         // Snap any interior zones back inside if module shrank or changed to spherical/square
+        let needsRepack = false;
         for (const z of workingDesign.zones.filter((item) => item.moduleId === nextMod.id)) {
           if (!isZoneInsideModule(z, nextMod).valid) {
             const env = getModuleUsableEnvelope(nextMod);
@@ -3226,18 +3760,42 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
               workingDesign.zones = workingDesign.zones.map((item) =>
                 item.id === z.id ? { ...probe, x: spot.x, z: spot.z } : item
               );
+            } else {
+              needsRepack = true;
             }
           }
+        }
+        if (needsRepack) {
+          repackModuleZonesCleanly(workingDesign, nextMod.id);
         }
       } else if (moved) {
         syncModuleConnections(workingDesign, nextMod.id);
       }
 
+      const relSide = normalizeAttachSide(patch.side);
+      if (relSide) {
+        const anchorMod =
+          findModuleMatch(workingDesign, {
+            targetModuleId: patch.anchorModuleId,
+            targetModuleName: patch.anchorModuleName,
+          }) ?? workingDesign.modules.find((m) => m.id !== nextMod.id);
+        if (anchorMod && anchorMod.id !== nextMod.id) {
+          applyRepositionModule(
+            workingDesign,
+            nextMod.id,
+            anchorMod.id,
+            relSide,
+            typeof patch.gap === 'number' ? patch.gap : 2.0,
+            patch.attached !== false
+          );
+        }
+      }
+
       focusModuleId = nextMod.id;
       executedDescriptions.push(
         moved
-          ? `Moved ${nextMod.name} to (${nextMod.x}, ${nextMod.z}) and synced tunnels`
-          : `Updated ${nextMod.name} (${nextMod.shape}, ${nextMod.length}×${nextMod.width}×${nextMod.height} m)`
+          ? `Moved ${nextMod.name} to (${nextMod.x}, ${nextMod.z})`
+          : `Updated ${nextMod.name} (${nextMod.shape}, ${nextMod.length}×${nextMod.width}×${nextMod.height}m)`
       );
     } else if (action.type === 'delete_module') {
       if (workingDesign.modules.length <= 1) continue;
@@ -3321,6 +3879,10 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       const improved = improveAllHabitatConflicts(workingDesign, { scope });
       workingDesign = improved.design;
       executedDescriptions.push(...improved.executedSteps);
+    } else if (action.type === 'maximize_score') {
+      const maxRes = maximizeScoreDesign(workingDesign);
+      workingDesign = maxRes.design;
+      executedDescriptions.push(...maxRes.executedSteps);
     } else if (action.type === 'auto_optimize') {
       const priority: DesignPriority =
         action.priority === 'space_efficiency' ||

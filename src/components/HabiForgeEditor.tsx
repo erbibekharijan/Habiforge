@@ -34,6 +34,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Ruler,
   Save,
   ScanEye,
   Settings,
@@ -79,6 +80,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
   const {
     design,
     score,
+    rulerLines,
     past,
     future,
     hasConfiguredMission,
@@ -130,6 +132,10 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     deleteZone,
     updateModule,
     applyFix,
+    addRulerLine,
+    updateRulerLine,
+    deleteRulerLine,
+    clearRulerLines,
     undo,
     redo,
     clearSimulation,
@@ -320,10 +326,15 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         }
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedZoneId && !activeSimulation) {
-        e.preventDefault();
-        deleteZone(selectedZoneId);
-        return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (viewportMode === '2d' && viewportToolRef.current === 'ruler') {
+          return;
+        }
+        if (selectedZoneId && !activeSimulation) {
+          e.preventDefault();
+          deleteZone(selectedZoneId);
+          return;
+        }
       }
       if (!modKey && key === 'r' && selectedZone && !selectedZone.locked && !activeSimulation) {
         e.preventDefault();
@@ -388,6 +399,12 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
           return;
         }
       }
+      if (!modKey && !e.altKey && key === 'm' && viewportMode === '2d') {
+        e.preventDefault();
+        const canMove = activeTab === 'edit' && !activeSimulation;
+        setViewportTool(viewportToolRef.current === 'ruler' ? (canMove ? 'move' : 'rotate') : 'ruler');
+        return;
+      }
       if (!modKey && key === 'f') {
         e.preventDefault();
         if (isFullscreen) exitFullscreen();
@@ -442,6 +459,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     hasConfiguredMission,
     savedStatus,
     activeTab,
+    viewportMode,
     isFullscreen,
     selectedZoneId,
     selectedModuleId,
@@ -464,6 +482,61 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     selectZone,
     selectModule,
   ]);
+
+  const handleSimPullPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startingHeight = simViewportCollapsed ? 220 : simViewportHeight;
+      if (simViewportCollapsed) {
+        setSimViewportCollapsed(false);
+        setSimViewportHeight(220);
+      }
+      simResizeDragRef.current = { startY: e.clientY, startHeight: startingHeight };
+      let latestHeight = startingHeight;
+      let dragRafId = 0;
+
+      const applyDomHeight = () => {
+        dragRafId = 0;
+        if (viewportStageRef.current && !isFullscreen) {
+          viewportStageRef.current.style.height = `${latestHeight}px`;
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!simResizeDragRef.current) return;
+        const deltaY = ev.clientY - simResizeDragRef.current.startY;
+        const maxH =
+          typeof window !== 'undefined'
+            ? Math.max(420, Math.round(window.innerHeight * 0.78))
+            : 720;
+        latestHeight = Math.max(
+          150,
+          Math.min(maxH, simResizeDragRef.current.startHeight + deltaY)
+        );
+        if (!dragRafId) {
+          dragRafId = window.requestAnimationFrame(applyDomHeight);
+        }
+      };
+
+      const onUp = () => {
+        if (dragRafId) {
+          window.cancelAnimationFrame(dragRafId);
+          dragRafId = 0;
+        }
+        applyDomHeight();
+        simResizeDragRef.current = null;
+        setSimViewportHeight(latestHeight);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [simViewportCollapsed, simViewportHeight, isFullscreen]
+  );
 
   // Always start directly in Mission Setup until the user creates their habitat
   if (!hasConfiguredMission) {
@@ -523,66 +596,14 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
       : null;
 
   const isEditActive = activeTab === 'edit' && !activeSimulation;
-  const effectiveTool = isEditActive
-    ? viewportTool
-    : viewportTool === 'move'
-    ? 'rotate'
-    : viewportTool;
-
-  const handleSimPullPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const startingHeight = simViewportCollapsed ? 220 : simViewportHeight;
-      if (simViewportCollapsed) {
-        setSimViewportCollapsed(false);
-        setSimViewportHeight(220);
-      }
-      simResizeDragRef.current = { startY: e.clientY, startHeight: startingHeight };
-      let latestHeight = startingHeight;
-      let dragRafId = 0;
-
-      const applyDomHeight = () => {
-        dragRafId = 0;
-        if (viewportStageRef.current && !isFullscreen) {
-          viewportStageRef.current.style.height = `${latestHeight}px`;
-        }
-      };
-
-      const onMove = (ev: PointerEvent) => {
-        if (!simResizeDragRef.current) return;
-        const deltaY = ev.clientY - simResizeDragRef.current.startY;
-        const maxH =
-          typeof window !== 'undefined'
-            ? Math.max(420, Math.round(window.innerHeight * 0.78))
-            : 720;
-        latestHeight = Math.max(
-          150,
-          Math.min(maxH, simResizeDragRef.current.startHeight + deltaY)
-        );
-        if (!dragRafId) {
-          dragRafId = window.requestAnimationFrame(applyDomHeight);
-        }
-      };
-
-      const onUp = () => {
-        if (dragRafId) {
-          window.cancelAnimationFrame(dragRafId);
-          dragRafId = 0;
-        }
-        applyDomHeight();
-        simResizeDragRef.current = null;
-        setSimViewportHeight(latestHeight);
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    },
-    [simViewportCollapsed, simViewportHeight, isFullscreen]
-  );
+  const effectiveTool =
+    viewportMode === '3d' && viewportTool === 'ruler'
+      ? 'rotate'
+      : isEditActive
+      ? viewportTool
+      : viewportTool === 'move'
+      ? 'rotate'
+      : viewportTool;
 
   const renderViewportStage = (heightClass: string, heightPx?: number) => (
     <div
@@ -596,13 +617,13 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     >
       {/* Minimizable Viewport Header Card */}
       {viewportHeaderMinimized ? (
-        <div className="pointer-events-auto absolute top-3.5 left-4 z-10 flex items-center gap-2.5 rounded-[10px] border border-hf-border bg-hf-panel/95 px-3.5 py-2">
-          <span className="font-display text-sm font-semibold text-hf-text whitespace-nowrap">
+        <div className="pointer-events-auto absolute top-2.5 left-2.5 sm:top-3.5 sm:left-4 z-10 flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 sm:gap-2.5 rounded-[10px] border border-hf-border bg-hf-panel/95 px-2.5 py-1.5 sm:px-3.5 sm:py-2">
+          <span className="font-display text-xs sm:text-sm font-semibold text-hf-text whitespace-nowrap">
             {envBadge}
           </span>
           <span className="text-hf-subtle" aria-hidden="true">·</span>
           <span
-            className={`text-sm font-medium whitespace-nowrap ${
+            className={`text-xs sm:text-sm font-medium whitespace-nowrap ${
               activeSimulation
                 ? 'text-hf-danger'
                 : isEditActive
@@ -616,23 +637,23 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             type="button"
             onClick={() => setViewportHeaderMinimized(false)}
             title="Show mission figures"
-            className="ml-0.5 flex items-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1 text-sm font-medium text-hf-text hover:border-hf-primary transition-colors"
+            className="ml-0.5 flex items-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-0.5 sm:px-2.5 sm:py-1 text-xs sm:text-sm font-medium text-hf-text hover:border-hf-primary transition-colors"
           >
             <ChevronDown className="h-3.5 w-3.5 text-hf-primary" />
-            <span>Expand</span>
+            <span className="hidden sm:inline">Expand</span>
           </button>
         </div>
       ) : (
-        <div className="pointer-events-auto absolute top-3.5 left-4 z-10 rounded-[10px] border border-hf-border bg-hf-panel/95 px-4 py-3">
-          <div className="flex items-start justify-between gap-4">
+        <div className="pointer-events-auto absolute top-2.5 left-2.5 sm:top-3.5 sm:left-4 z-10 max-w-[calc(100%-1.25rem)] rounded-[10px] border border-hf-border bg-hf-panel/95 px-3 py-2 sm:px-4 sm:py-3">
+          <div className="flex items-start justify-between gap-2.5 sm:gap-4">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-base font-bold tracking-tight text-hf-text">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-hf-text">
                   {envBadge}
                 </h1>
                 <span className="text-hf-subtle" aria-hidden="true">·</span>
                 <span
-                  className={`text-sm font-medium ${
+                  className={`text-xs sm:text-sm font-medium ${
                     activeSimulation
                       ? 'text-hf-danger'
                       : isEditActive
@@ -647,7 +668,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
                     : 'Overview'}
                 </span>
               </div>
-              <p className="mt-1 font-mono text-sm text-hf-muted tabular-nums">
+              <p className="mt-0.5 sm:mt-1 font-mono text-xs sm:text-sm text-hf-muted tabular-nums">
                 {effectiveDesign.mission.crewSize} Crew · {effectiveDesign.mission.durationDays} Days ·{' '}
                 {effectiveDesign.modules.length} Module{effectiveDesign.modules.length === 1 ? '' : 's'}
               </p>
@@ -656,10 +677,10 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
               type="button"
               onClick={() => setViewportHeaderMinimized(true)}
               title="Minimize info overlay"
-              className="flex shrink-0 items-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1.5 text-sm font-medium text-hf-muted hover:border-hf-primary hover:text-hf-text transition-colors"
+              className="flex shrink-0 items-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated px-1.5 py-1 sm:px-2 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-muted hover:border-hf-primary hover:text-hf-text transition-colors"
             >
-              <EyeOff className="h-4 w-4" />
-              <ChevronUp className="h-4 w-4" />
+              <EyeOff className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <ChevronUp className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           </div>
         </div>
@@ -724,9 +745,9 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
       )}
 
       {/* Centered Bottom Viewport Dock (Edit/History Actions + Mode & Camera Toolbar) */}
-      <div className="pointer-events-none absolute bottom-3.5 left-1/2 z-10 flex w-max max-w-[96vw] -translate-x-1/2 flex-col items-center gap-2">
-        {(isEditActive || past.length > 0 || future.length > 0) && (
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hf-border bg-hf-panel px-2 py-1 text-sm">
+      <div className="pointer-events-none absolute bottom-2 sm:bottom-3.5 left-1/2 z-10 flex w-max max-w-[96%] -translate-x-1/2 flex-col items-center gap-1.5 sm:gap-2">
+        {(isEditActive || past.length > 0 || future.length > 0 || effectiveTool === 'ruler') && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-[10px] border border-hf-border bg-hf-panel px-1.5 py-1 sm:px-2 text-xs sm:text-sm">
             <button
               type="button"
               disabled={past.length === 0}
@@ -806,48 +827,48 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         )}
 
         {/* Viewport Mode & Camera Toolbar */}
-        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-[10px] border border-hf-border bg-hf-panel p-1.5 text-sm">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 rounded-[10px] border border-hf-border bg-hf-panel p-1 sm:p-1.5 text-xs sm:text-sm">
         {/* Move (Z) / Rotate (X) / Hand (C) Navigation Tools */}
         {isEditActive && (
           <button
             type="button"
             onClick={() => setViewportTool('move')}
             title="Move & drag compartments — tap or hold Z while dragging"
-            className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+            className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
               effectiveTool === 'move'
                 ? 'bg-hf-primary text-hf-on-accent font-semibold'
                 : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
             }`}
           >
             <Move className="h-3.5 w-3.5" /> Move
-            <span className="font-mono text-[11px] opacity-70">Z</span>
+            <span className="hidden sm:inline font-mono text-[11px] opacity-70">Z</span>
           </button>
         )}
         <button
           type="button"
           onClick={() => setViewportTool('rotate')}
           title="Rotate & orbit view without moving compartments — tap or hold X"
-          className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
             effectiveTool === 'rotate'
               ? 'bg-hf-primary text-hf-on-accent font-semibold'
               : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
           }`}
         >
           <Orbit className="h-3.5 w-3.5" /> Rotate
-          <span className="font-mono text-[11px] opacity-70">X</span>
+          <span className="hidden sm:inline font-mono text-[11px] opacity-70">X</span>
         </button>
         <button
           type="button"
           onClick={() => setViewportTool('hand')}
           title="Hand tool — pan across the screen without touching compartments — tap or hold C"
-          className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
             effectiveTool === 'hand'
               ? 'bg-hf-primary text-hf-on-accent font-semibold'
               : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
           }`}
         >
           <Hand className="h-3.5 w-3.5" /> Hand
-          <span className="font-mono text-[11px] opacity-70">C</span>
+          <span className="hidden sm:inline font-mono text-[11px] opacity-70">C</span>
         </button>
 
         <span className="mx-0.5 h-4 w-px bg-hf-border" />
@@ -855,7 +876,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         <button
           type="button"
           onClick={() => setViewportMode('3d')}
-          className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
             viewportMode === '3d'
               ? 'bg-hf-primary text-hf-on-accent font-semibold'
               : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
@@ -866,7 +887,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         <button
           type="button"
           onClick={() => setViewportMode('2d')}
-          className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
             viewportMode === '2d'
               ? 'bg-hf-primary text-hf-on-accent font-semibold'
               : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
@@ -890,7 +911,7 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
                 }
               }}
               title="Step inside the active module (Shortcut: I)"
-              className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+              className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 font-medium whitespace-nowrap transition-colors ${
                 insideMode
                   ? 'bg-hf-primary text-hf-on-accent font-semibold'
                   : 'border border-hf-border bg-hf-elevated text-hf-text hover:border-hf-primary'
@@ -898,11 +919,11 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             >
               {insideMode ? (
                 <>
-                  <LogOut className="h-3.5 w-3.5" /> Exit Inside
+                  <LogOut className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Exit Inside</span><span className="sm:hidden">Exit</span>
                 </>
               ) : (
                 <>
-                  <DoorOpen className="h-3.5 w-3.5 text-hf-primary" /> Enter Inside
+                  <DoorOpen className="h-3.5 w-3.5 text-hf-primary" /> <span className="hidden sm:inline">Enter Inside</span><span className="sm:hidden">Inside</span>
                 </>
               )}
             </button>
@@ -910,21 +931,21 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
               type="button"
               onClick={() => setShowLabels3D(!showLabels3D)}
               title="Toggle compartment callout labels"
-              className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 whitespace-nowrap transition-colors ${
+              className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 whitespace-nowrap transition-colors ${
                 showLabels3D
                   ? 'bg-hf-elevated text-hf-primary border border-hf-primary/50 font-medium'
                   : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
               }`}
             >
-              <Tag className="h-3.5 w-3.5" /> Labels
+              <Tag className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Labels</span>
             </button>
             <button
               type="button"
               onClick={triggerCameraReset}
               title="Reset 3D camera"
-              className="rounded-[7px] p-1.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
+              className="rounded-[7px] p-1 sm:p-1.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           </>
         ) : (
@@ -933,13 +954,28 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             <button
               type="button"
               onClick={() => setGridSnap(!gridSnap)}
-              className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 whitespace-nowrap transition-colors ${
+              className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 whitespace-nowrap transition-colors ${
                 gridSnap
                   ? 'bg-hf-elevated text-hf-primary border border-hf-primary/50 font-medium'
                   : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
               }`}
             >
               <Magnet className="h-3.5 w-3.5" /> Snap
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setViewportTool(effectiveTool === 'ruler' ? (isEditActive ? 'move' : 'rotate') : 'ruler')
+              }
+              title="2D Ruler — click or drag to draw measurement lines (M)"
+              className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 whitespace-nowrap transition-colors ${
+                effectiveTool === 'ruler'
+                  ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                  : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
+              }`}
+            >
+              <Ruler className="h-3.5 w-3.5" /> Ruler
+              <span className="hidden sm:inline font-mono text-[11px] opacity-70">M</span>
             </button>
           </>
         )}
@@ -949,13 +985,13 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
           type="button"
           onClick={() => setConflictFocusOnly(!conflictFocusOnly)}
           title="Highlight only issues and conflicts"
-          className={`flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 whitespace-nowrap transition-colors ${
+          className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] px-1.5 py-1 sm:px-2.5 whitespace-nowrap transition-colors ${
             conflictFocusOnly
               ? 'bg-hf-warning/15 text-hf-warning border border-hf-warning/50 font-medium'
               : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
           }`}
         >
-          <Eye className="h-3.5 w-3.5" /> Conflicts
+          <Eye className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Conflicts</span>
         </button>
         </div>
       </div>
@@ -1005,6 +1041,11 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
           onSelectHatch={selectHatch}
           onUpdateZone={updateZone}
           onUpdateModule={updateModule}
+          rulerLines={rulerLines}
+          onAddRulerLine={addRulerLine}
+          onUpdateRulerLine={updateRulerLine}
+          onDeleteRulerLine={deleteRulerLine}
+          onClearRulerLines={clearRulerLines}
           onDropNewZone={(type, modId, coords) => {
             addZone(type, modId, coords);
             setActiveTab('edit');
@@ -1018,59 +1059,76 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-hf-main text-hf-text">
       {/* Top Bar */}
-      <header className="no-print flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hf-border bg-hf-panel px-4 lg:px-6">
+      <header className="no-print flex min-h-12 sm:min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-hf-border bg-hf-panel px-2.5 py-1.5 sm:px-4 lg:px-6">
         {/* Zone 1: Brand & Active Mission */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 min-w-0">
           {onExitToHome && (
             <button
               type="button"
               onClick={() => requestLeaveWorkspace('home')}
               title="Back to Home"
-              className="flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1.5 text-sm font-medium text-hf-muted hover:border-hf-primary hover:text-hf-text whitespace-nowrap shrink-0 transition-colors"
+              aria-label="Back to Home"
+              className="flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-muted hover:border-hf-primary hover:text-hf-text whitespace-nowrap shrink-0 transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Home</span>
+              <span className="hidden lg:inline">Home</span>
             </button>
           )}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-primary">
-              <Compass className="h-5 w-5" />
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-primary">
+              <Compass className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
-            <span className="font-display text-lg font-bold tracking-tight text-hf-text whitespace-nowrap">
+            <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-hf-text whitespace-nowrap">
               HabiForge
             </span>
+            <span
+              title={`Layout Score: ${effectiveScore.overallScore}% (${effectiveScore.status})`}
+              className={`rounded-[6px] border px-1.5 py-0.5 font-mono text-[11px] sm:px-2 sm:text-xs font-bold tabular-nums whitespace-nowrap ${
+                effectiveScore.status === 'Optimal'
+                  ? 'border-hf-success/40 bg-hf-success/15 text-hf-success'
+                  : effectiveScore.status === 'Caution'
+                  ? 'border-hf-warning/40 bg-hf-warning/15 text-hf-warning'
+                  : 'border-hf-danger/40 bg-hf-danger/15 text-hf-danger'
+              }`}
+            >
+              {effectiveScore.overallScore}%
+            </span>
           </div>
-          <span className="hidden text-hf-border sm:inline" aria-hidden="true">·</span>
-          <span className="hidden text-sm font-medium text-hf-muted sm:inline whitespace-nowrap shrink-0">
+          <span className="hidden text-hf-border xl:inline" aria-hidden="true">·</span>
+          <span className="hidden text-sm font-medium text-hf-muted xl:inline whitespace-nowrap shrink-0">
             {envBadge}
           </span>
           <button
             type="button"
             onClick={() => setNewMissionConfirmOpen(true)}
-            className="ml-1 flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
+            title="New Mission"
+            aria-label="New Mission"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
           >
-            <Plus className="h-3.5 w-3.5 text-hf-primary" /> New
+            <Plus className="h-3.5 w-3.5 text-hf-primary" />
+            <span className="hidden sm:inline">New</span>
           </button>
           <button
             type="button"
             aria-pressed={showGrid}
             onClick={() => setShowGrid(!showGrid)}
             title={showGrid ? 'Disable reference grid' : 'Enable reference grid behind satellite'}
-            className={`flex items-center gap-1.5 rounded-[7px] border px-3 py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+            aria-label="Toggle Grid"
+            className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] border px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
               showGrid
                 ? 'border-hf-info bg-hf-elevated text-hf-text'
                 : 'border-hf-border bg-hf-elevated text-hf-muted hover:border-hf-primary hover:text-hf-text'
             }`}
           >
             <Grid3X3 className={`h-3.5 w-3.5 ${showGrid ? 'text-hf-info' : 'text-hf-muted'}`} />
-            <span>Grid</span>
+            <span className="hidden md:inline">Grid</span>
           </button>
         </div>
 
         {/* Zone 2: Quick Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 ml-auto">
           <span
-            className={`hidden text-xs font-medium md:inline whitespace-nowrap mr-1 ${
+            className={`hidden text-xs font-medium 2xl:inline whitespace-nowrap mr-1 ${
               savedStatus === 'unsaved' ? 'text-hf-warning' : 'text-hf-success'
             }`}
           >
@@ -1081,17 +1139,17 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             title={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
             aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            className="flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
           >
             {theme === 'dark' ? (
               <>
                 <Sun className="h-3.5 w-3.5 text-hf-warning" />
-                <span className="hidden lg:inline">Light</span>
+                <span className="hidden xl:inline">Light</span>
               </>
             ) : (
               <>
                 <Moon className="h-3.5 w-3.5 text-hf-primary" />
-                <span className="hidden lg:inline">Dark</span>
+                <span className="hidden xl:inline">Dark</span>
               </>
             )}
           </button>
@@ -1105,16 +1163,16 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
               }}
               title="Fullscreen Habitat View (F)"
               aria-label="Fullscreen Habitat View"
-              className="flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
+              className="flex items-center gap-1 sm:gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap shrink-0 transition-colors"
             >
               <Maximize2 className="h-3.5 w-3.5 text-hf-muted" />
-              <span className="hidden md:inline">Fullscreen</span>
+              <span className="hidden xl:inline">Fullscreen</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setAutoDesignOpen(true)}
-            className="hidden items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary xl:flex whitespace-nowrap shrink-0 transition-colors"
+            className="hidden items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2.5 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary xl:flex whitespace-nowrap shrink-0 transition-colors"
           >
             <Sparkles className="h-3.5 w-3.5 text-hf-primary" /> Auto Design
           </button>
@@ -1123,15 +1181,18 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             type="button"
             onClick={() => setResetConfirmOpen(true)}
             title="Reset all moved compartments and modules back to starter layout"
-            className="flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-1.5 text-sm font-medium text-hf-muted hover:border-hf-danger hover:text-hf-danger whitespace-nowrap shrink-0 transition-colors"
+            aria-label="Reset Layout"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-medium text-hf-muted hover:border-hf-danger hover:text-hf-danger whitespace-nowrap shrink-0 transition-colors"
           >
-            <RotateCcw className="h-3.5 w-3.5 text-hf-danger" /> Reset Layout
+            <RotateCcw className="h-3.5 w-3.5 text-hf-danger" />
+            <span className="hidden lg:inline">Reset</span>
+            <span className="hidden 2xl:inline">Layout</span>
           </button>
 
           <button
             type="button"
             onClick={() => openSaveFlow(null)}
-            className="flex items-center gap-1.5 rounded-[7px] bg-hf-primary px-3.5 py-1.5 text-sm font-semibold text-hf-on-accent hover:bg-hf-primary-hover whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-[7px] bg-hf-primary px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-xs sm:text-sm font-semibold text-hf-on-accent hover:bg-hf-primary-hover whitespace-nowrap shrink-0 transition-colors"
           >
             <Save className="h-3.5 w-3.5" /> Save
           </button>
@@ -1143,17 +1204,17 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
       </header>
 
       {/* Main Body */}
-      <div className="flex flex-1 min-h-0 gap-3 p-3">
+      <div className="flex flex-1 min-h-0 gap-2 p-2 sm:gap-3 sm:p-3">
         {/* Left Navigation Rail */}
-        <aside className="no-print flex w-20 shrink-0 flex-col items-center justify-between rounded-[10px] border border-hf-border bg-hf-panel py-3 px-1.5">
-          <div className="flex w-full flex-col items-center gap-1.5">
+        <aside className="no-print flex w-14 sm:w-20 shrink-0 flex-col items-center justify-between rounded-[10px] border border-hf-border bg-hf-panel py-2 px-1 sm:py-3 sm:px-1.5">
+          <div className="flex w-full flex-col items-center gap-1 sm:gap-1.5">
             {[
-              { id: 'overview' as const, label: 'Overview', icon: <Home className="h-[18px] w-[18px]" /> },
-              { id: 'edit' as const, label: 'Edit', icon: <Edit3 className="h-[18px] w-[18px]" /> },
-              { id: 'analysis' as const, label: 'Analysis', icon: <BarChart3 className="h-[18px] w-[18px]" /> },
-              { id: 'simulate' as const, label: 'Simulate', icon: <Play className="h-[18px] w-[18px]" /> },
-              { id: 'compare' as const, label: 'Compare', icon: <GitCompare className="h-[18px] w-[18px]" /> },
-              { id: 'saved' as const, label: 'Saved', icon: <BookmarkCheck className="h-[18px] w-[18px]" /> },
+              { id: 'overview' as const, label: 'Overview', icon: <Home className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
+              { id: 'edit' as const, label: 'Edit', icon: <Edit3 className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
+              { id: 'analysis' as const, label: 'Analysis', icon: <BarChart3 className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
+              { id: 'simulate' as const, label: 'Simulate', icon: <Play className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
+              { id: 'compare' as const, label: 'Compare', icon: <GitCompare className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
+              { id: 'saved' as const, label: 'Saved', icon: <BookmarkCheck className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" /> },
             ].map((item) => {
               const active = activeTab === item.id;
               return (
@@ -1162,20 +1223,20 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
                   type="button"
                   title={item.label}
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex w-full flex-col items-center justify-center gap-1 rounded-[7px] py-2 transition-colors ${
+                  className={`flex w-full flex-col items-center justify-center gap-1 rounded-[7px] py-1.5 sm:py-2 transition-colors ${
                     active
                       ? 'bg-hf-primary text-hf-on-accent font-semibold'
                       : 'text-hf-muted hover:bg-hf-elevated hover:text-hf-text'
                   }`}
                 >
                   {item.icon}
-                  <span className="text-xs font-medium leading-none">{item.label}</span>
+                  <span className="text-[10px] sm:text-xs font-medium leading-none">{item.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex w-full flex-col items-center gap-1.5 border-t border-hf-border pt-2">
+          <div className="flex w-full flex-col items-center gap-1 sm:gap-1.5 border-t border-hf-border pt-2">
             {/* Single cycling button for Cutaway -> Exterior -> Exploded */}
             <button
               type="button"
@@ -1188,10 +1249,10 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
                   setViewportMode('3d');
                 }
               }}
-              className="flex w-full flex-col items-center justify-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated py-2 text-hf-text hover:border-hf-primary transition-colors"
+              className="flex w-full flex-col items-center justify-center gap-1 rounded-[7px] border border-hf-border bg-hf-elevated py-1.5 sm:py-2 text-hf-text hover:border-hf-primary transition-colors"
             >
-              <ScanEye className="h-[18px] w-[18px] text-hf-primary" />
-              <span className="text-xs font-medium capitalize leading-none">
+              <ScanEye className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px] text-hf-primary" />
+              <span className="text-[10px] sm:text-xs font-medium capitalize leading-none">
                 {view3DStyle}
               </span>
             </button>
@@ -1200,10 +1261,10 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
               type="button"
               title="Mission & Rule Settings"
               onClick={() => setSettingsModalOpen(true)}
-              className="flex w-full flex-col items-center justify-center gap-1 rounded-[7px] py-2 text-hf-muted hover:bg-hf-elevated hover:text-hf-text transition-colors"
+              className="flex w-full flex-col items-center justify-center gap-1 rounded-[7px] py-1.5 sm:py-2 text-hf-muted hover:bg-hf-elevated hover:text-hf-text transition-colors"
             >
-              <Settings className="h-[18px] w-[18px]" />
-              <span className="text-xs font-medium leading-none">Rules</span>
+              <Settings className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" />
+              <span className="text-[10px] sm:text-xs font-medium leading-none">Rules</span>
             </button>
           </div>
         </aside>
@@ -1342,8 +1403,8 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
               )}
 
               {/* Upper Stage: Viewport + Right Panel */}
-              <div className="flex flex-1 min-h-0 flex-col gap-3 lg:flex-row">
-                {renderViewportStage('flex-1 min-w-0 min-h-[300px]')}
+              <div className="flex flex-1 min-h-0 flex-col gap-2 sm:gap-3 overflow-y-auto lg:overflow-hidden lg:flex-row">
+                {renderViewportStage('flex-1 min-w-0 min-h-[260px] sm:min-h-[300px]')}
                 <RightPanel />
               </div>
 

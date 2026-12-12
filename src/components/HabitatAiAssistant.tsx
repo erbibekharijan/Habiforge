@@ -22,7 +22,7 @@ import {
   ExecutionSummary,
   parseLocalFallbackActions,
 } from '@/src/engine/assistantCommandExecutor';
-import { getDesignFeatureFingerprint, useHabitatStore } from '@/src/store/useHabitatStore';
+import { useHabitatStore } from '@/src/store/useHabitatStore';
 
 interface ChatMessage {
   id: string;
@@ -36,10 +36,10 @@ interface ChatMessage {
 }
 
 const QUICK_PROMPTS = [
-  'What are the conflicts?',
-  'Improve & fix all conflicts',
-  'Change sleep & build around it',
-  'Move Module B front of Module A',
+  'Boost score',
+  'What are conflicts?',
+  'Fix all conflicts',
+  'Add module + zones',
 ];
 
 export const HabitatAiAssistant: React.FC = () => {
@@ -57,6 +57,7 @@ export const HabitatAiAssistant: React.FC = () => {
   } = useHabitatStore();
 
   const [open, setOpen] = useState(false);
+  const [showConflicts, setShowConflicts] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [providerBadge, setProviderBadge] = useState<string>('Nemotron 3.5 VL');
@@ -64,14 +65,11 @@ export const HabitatAiAssistant: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const autoBriefedFpRef = useRef<string | null>(null);
 
   const localBrief = useMemo(
     () => buildLocalMetricsNarrative(design, score),
     [design, score]
   );
-
-  const designFp = useMemo(() => getDesignFeatureFingerprint(design), [design]);
 
   // Close on Escape or outside click
   useEffect(() => {
@@ -126,7 +124,7 @@ export const HabitatAiAssistant: React.FC = () => {
   }, [open]);
 
   const sendMessage = useCallback(
-    async (rawText: string, options?: { silentUserBubble?: boolean }) => {
+    async (rawText: string) => {
       const trimmed = rawText.trim();
       if (!trimmed || loading) return;
 
@@ -136,10 +134,8 @@ export const HabitatAiAssistant: React.FC = () => {
         content: trimmed,
       };
 
-      if (!options?.silentUserBubble) {
-        setMessages((prev) => [...prev, userMsg]);
-        setInput('');
-      }
+      setMessages((prev) => [...prev, userMsg]);
+      setInput('');
       setLoading(true);
 
       try {
@@ -304,19 +300,12 @@ export const HabitatAiAssistant: React.FC = () => {
     [loading, messages, showToast]
   );
 
-  // When opened for the first time with no messages, automatically run a diagnostic briefing
+  // Focus input when opened
   useEffect(() => {
     if (!open) return;
-    if (messages.length === 0 && autoBriefedFpRef.current !== designFp) {
-      autoBriefedFpRef.current = designFp;
-      sendMessage(
-        'Diagnose my current habitat layout: explain what the main bottleneck is, how daily crew comfort and emergency safety actually play out, and give top concrete recommendations.',
-        { silentUserBubble: true }
-      );
-    }
     const t = window.setTimeout(() => inputRef.current?.focus(), 60);
     return () => window.clearTimeout(t);
-  }, [open, messages.length, designFp, sendMessage]);
+  }, [open]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -354,15 +343,15 @@ export const HabitatAiAssistant: React.FC = () => {
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="Open AI Habitat Assistant"
-        className={`flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-sm font-semibold whitespace-nowrap transition-colors ${
+        title="Open Orbit AI Assistant"
+        className={`flex items-center gap-1 sm:gap-1.5 rounded-[7px] border px-2 py-1 sm:px-2.5 sm:py-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors ${
           open
             ? 'border-hf-primary bg-hf-primary text-hf-on-accent'
             : 'border-hf-primary/60 bg-hf-elevated text-hf-text hover:border-hf-primary'
         }`}
       >
         <Bot className={`h-3.5 w-3.5 ${open ? 'text-hf-on-accent' : 'text-hf-primary'}`} />
-        <span>AI Assistant</span>
+        <span>Orbit</span>
         <ChevronDown
           className={`h-3.5 w-3.5 transition-transform duration-150 ${
             open ? 'rotate-180' : ''
@@ -374,8 +363,8 @@ export const HabitatAiAssistant: React.FC = () => {
       {open && (
         <div
           role="dialog"
-          aria-label="HabitForge AI Assistant"
-          className="absolute right-0 top-full z-[65] mt-2 flex w-[min(94vw,430px)] max-h-[min(82vh,640px)] flex-col overflow-hidden rounded-[10px] border border-hf-border bg-hf-panel shadow-2xl"
+          aria-label="Orbit AI Assistant"
+          className="fixed inset-x-2 bottom-2 z-[65] flex max-h-[76vh] flex-col overflow-hidden rounded-[10px] border border-hf-border bg-hf-panel shadow-2xl sm:inset-x-auto sm:bottom-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-[min(92vw,430px)] sm:max-h-[min(82vh,640px)]"
         >
           {/* Panel Header */}
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hf-border bg-hf-workspace px-3.5 py-2.5">
@@ -386,7 +375,7 @@ export const HabitatAiAssistant: React.FC = () => {
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="font-display text-sm font-bold text-hf-text truncate">
-                    Habitat Assistant
+                    Orbit
                   </span>
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
@@ -423,7 +412,6 @@ export const HabitatAiAssistant: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    autoBriefedFpRef.current = null;
                     setMessages([]);
                   }}
                   title="Clear chat"
@@ -445,71 +433,81 @@ export const HabitatAiAssistant: React.FC = () => {
             </div>
           </div>
 
-          {/* Scrollable Chat Body (Diagnostic Summary scrolls naturally with conversation) */}
-          <div className="flex-1 min-h-[200px] overflow-y-auto px-3.5 py-3 space-y-3">
-            {/* Informative Habitat Diagnosis & Full Conflict Audit (inside scroll area) */}
-            <div className="rounded-[10px] border border-hf-border bg-hf-main/70 p-3 text-xs space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-hf-primary">
-                  Habitat Diagnosis
-                </span>
-                <span className="font-mono text-[11px] text-hf-subtle">
-                  {design.mission.crewSize} Crew · {design.mission.durationDays}d · {design.modules.length} Mod{design.modules.length === 1 ? '' : 's'}
-                </span>
-              </div>
-              <p className="font-semibold text-hf-text leading-snug">
-                {localBrief.headline}
-              </p>
-              <div className="space-y-1.5 text-hf-muted leading-relaxed">
-                <p>{localBrief.verdict}</p>
-                <p>{localBrief.crewLife}</p>
-                <p>{localBrief.safetyNote}</p>
-              </div>
+          {/* Scrollable Chat Body */}
+          <div className="flex-1 min-h-[200px] overflow-y-auto px-3.5 py-3 space-y-2.5">
+            {/* Compact Status & Quick Action Strip */}
+            <div className="rounded-[8px] border border-hf-border bg-hf-main/70 px-2.5 py-2 text-xs space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-[11px] text-hf-subtle">
+                    {design.mission.crewSize} Crew · {design.mission.durationDays}d · {design.modules.length} Mod{design.modules.length === 1 ? '' : 's'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowConflicts((v) => !v)}
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                      localBrief.conflictCount > 0
+                        ? 'bg-hf-warning/15 text-hf-warning hover:bg-hf-warning/25'
+                        : 'bg-hf-success/15 text-hf-success'
+                    }`}
+                  >
+                    {localBrief.conflictCount} conflict{localBrief.conflictCount === 1 ? '' : 's'}
+                    {localBrief.conflictCount > 0 ? (showConflicts ? ' ▲' : ' ▼') : ''}
+                  </button>
+                </div>
 
-              {localBrief.conflicts.length > 0 ? (
-                <div className="space-y-1.5 border-t border-hf-border/70 pt-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-hf-warning">
-                      Detected Conflicts ({localBrief.conflictCount})
-                    </span>
+                <div className="flex items-center gap-1.5">
+                  {localBrief.conflictCount > 0 && (
                     <button
                       type="button"
                       disabled={loading}
-                      onClick={() => sendMessage('Improve and fix all conflicts automatically')}
+                      onClick={() => sendMessage('Fix all conflicts')}
+                      className="rounded-[6px] border border-hf-border bg-hf-elevated px-2 py-0.5 text-[11px] font-semibold text-hf-text hover:border-hf-primary disabled:opacity-50"
+                    >
+                      Fix All
+                    </button>
+                  )}
+                  {score.overallScore < 92 && (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => sendMessage('Maximize layout score')}
                       className="rounded-[6px] bg-hf-primary px-2 py-0.5 text-[11px] font-semibold text-hf-on-accent hover:bg-hf-primary-hover disabled:opacity-50"
                     >
-                      Fix All Conflicts
+                      Boost Score
                     </button>
-                  </div>
-                  <ul className="space-y-1">
-                    {localBrief.conflicts.map((c) => (
-                      <li
-                        key={c.id}
-                        className="rounded-[6px] border border-hf-border/60 bg-hf-panel/80 px-2 py-1.5 text-[11px] leading-snug"
-                      >
-                        <div className="flex items-center gap-1.5 font-semibold text-hf-text">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              c.severity === 'critical'
-                                ? 'bg-hf-danger'
-                                : c.severity === 'major'
-                                ? 'bg-hf-warning'
-                                : 'bg-hf-primary'
-                            }`}
-                          />
-                          <span>{c.title}</span>
-                        </div>
-                        <div className="mt-0.5 pl-3 text-hf-muted">{c.suggestion}</div>
-                      </li>
-                    ))}
-                  </ul>
+                  )}
                 </div>
-              ) : (
-                <div className="border-t border-hf-border/70 pt-2 text-[11px] font-medium text-hf-success">
-                  0 active conflicts — all geometry, capacity, egress, and noise rules pass.
-                </div>
+              </div>
+
+              {showConflicts && localBrief.conflicts.length > 0 && (
+                <ul className="space-y-1 border-t border-hf-border/70 pt-1.5">
+                  {localBrief.conflicts.map((c) => (
+                    <li
+                      key={c.id}
+                      className="flex items-center gap-1.5 text-[11px] text-hf-muted leading-snug"
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          c.severity === 'critical'
+                            ? 'bg-hf-danger'
+                            : c.severity === 'major'
+                            ? 'bg-hf-warning'
+                            : 'bg-hf-primary'
+                        }`}
+                      />
+                      <span className="text-hf-text">{c.title}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
+
+            {messages.length === 0 && !loading && (
+              <div className="rounded-[8px] border border-dashed border-hf-border px-3 py-3 text-center text-xs text-hf-muted">
+                Ask Orbit to add or resize modules, change sides, add interior zones, or boost your score.
+              </div>
+            )}
             {messages.map((msg) => (
               <div
                 key={msg.id}

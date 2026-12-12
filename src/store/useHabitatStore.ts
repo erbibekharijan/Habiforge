@@ -37,15 +37,29 @@ const STORAGE_THEME_KEY = 'habiforge_theme_v1';
 export type WorkspaceTab = 'overview' | 'edit' | 'simulate' | 'analysis' | 'compare' | 'saved';
 export type ViewportRenderMode = '3d' | '2d';
 export type View3DStyle = 'cutaway' | 'exterior' | 'exploded';
-export type ViewportTool = 'move' | 'rotate' | 'hand';
+export type ViewportTool = 'move' | 'rotate' | 'hand' | 'ruler';
 export type ModuleAttachSide = 'left' | 'right' | 'front' | 'back';
 export type UITheme = 'dark' | 'light';
+
+export interface RulerLine {
+  id: string;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+}
+
+export interface HistoryEntry {
+  design: HabitatDesign;
+  rulerLines: RulerLine[];
+}
 
 interface HabitatStoreState {
   design: HabitatDesign;
   score: ScoreSummary;
-  past: HabitatDesign[];
-  future: HabitatDesign[];
+  rulerLines: RulerLine[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
   hasConfiguredMission: boolean;
   activeTab: WorkspaceTab;
   viewportMode: ViewportRenderMode;
@@ -139,6 +153,12 @@ interface HabitatStoreState {
   updateHatch: (hatchId: string, patch: Partial<HatchSpec>) => void;
   addExternalExit: (moduleId: string, wall: HatchSpec['wall']) => void;
   applyFix: (fix: DeterministicFix) => void;
+
+  // 2D Ruler measurements (integrated with unified Undo / Redo)
+  addRulerLine: (line: Omit<RulerLine, 'id'>) => void;
+  updateRulerLine: (lineId: string, patch: Partial<Omit<RulerLine, 'id'>>, recordHistory?: boolean) => void;
+  deleteRulerLine: (lineId: string) => void;
+  clearRulerLines: () => void;
 
   // Undo / Redo
   undo: () => void;
@@ -412,13 +432,16 @@ const initialComparisons = loadInitialComparisons();
 export const useHabitatStore = create<HabitatStoreState>((set, get) => {
   const commitDesign = (next: HabitatDesign, pushHistory = true) => {
     const prev = get().design;
+    const prevRuler = get().rulerLines;
     const stamped: HabitatDesign = { ...next, updatedAt: new Date().toISOString() };
     const nextScore = evaluateHabitatDesign(stamped);
     persistDraft(stamped);
     set((state) => ({
       design: stamped,
       score: nextScore,
-      past: pushHistory ? [...state.past.slice(-29), prev] : state.past,
+      past: pushHistory
+        ? [...state.past.slice(-39), { design: prev, rulerLines: prevRuler }]
+        : state.past,
       future: pushHistory ? [] : state.future,
       savedStatus: pushHistory ? 'unsaved' : state.savedStatus,
     }));
@@ -427,6 +450,7 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
   return {
     design: initialDesign,
     score: initialScore,
+    rulerLines: [],
     past: [],
     future: [],
     // Always open directly into Mission Configurator on initial website load
@@ -475,7 +499,11 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
             ? 'move'
             : 'rotate',
       })),
-    setViewportMode: (mode) => set({ viewportMode: mode }),
+    setViewportMode: (mode) =>
+      set((s) => ({
+        viewportMode: mode,
+        viewportTool: mode === '3d' && s.viewportTool === 'ruler' ? (s.activeTab === 'edit' ? 'move' : 'rotate') : s.viewportTool,
+      })),
     setView3DStyle: (style) => set({ view3DStyle: style }),
     setViewportTool: (tool) => set({ viewportTool: tool }),
     setShowLabels3D: (show) => set({ showLabels3D: show }),
@@ -919,33 +947,105 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
       set({ toastMessage: { text: `Applied fix: ${fix.label}`, tone: 'success' } });
     },
 
+    addRulerLine: (line) => {
+      const nextLine: RulerLine = {
+        id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        ...line,
+      };
+      set((state) => ({
+        rulerLines: [...state.rulerLines, nextLine],
+        past: [...state.past.slice(-39), { design: state.design, rulerLines: state.rulerLines }],
+        future: [],
+      }));
+    },
+
+    updateRulerLine: (lineId, patch, recordHistory = true) => {
+      const curr = get().rulerLines;
+      if (!curr.some((l) => l.id === lineId)) return;
+      set((state) => ({
+        rulerLines: state.rulerLines.map((l) => (l.id === lineId ? { ...l, ...patch } : l)),
+        past: recordHistory
+          ? [...state.past.slice(-39), { design: state.design, rulerLines: state.rulerLines }]
+          : state.past,
+        future: recordHistory ? [] : state.future,
+      }));
+    },
+
+    deleteRulerLine: (lineId) => {
+      const curr = get().rulerLines;
+      if (!curr.some((l) => l.id === lineId)) return;
+      set((state) => ({
+        rulerLines: state.rulerLines.filter((l) => l.id !== lineId),
+        past: [...state.past.slice(-39), { design: state.design, rulerLines: state.rulerLines }],
+        future: [],
+      }));
+    },
+
+    clearRulerLines: () => {
+      set((state) => {
+        // Strip ruler-only history steps and clear rulerLines from remaining snapshots
+        // so Clear cannot be undone/redone while preserving satellite Undo/Redo intact.
+        const filteredPast: HistoryEntry[] = [];
+        let nextDesignRef = state.design;
+        for (let i = state.past.length - 1; i >= 0; i--) {
+          const entry = state.past[i];
+          if (entry.design !== nextDesignRef) {
+            filteredPast.unshift({ design: entry.design, rulerLines: [] });
+            nextDesignRef = entry.design;
+          }
+        }
+        const filteredFuture: HistoryEntry[] = [];
+        let prevDesignRef = state.design;
+        for (let i = 0; i < state.future.length; i++) {
+          const entry = state.future[i];
+          if (entry.design !== prevDesignRef) {
+            filteredFuture.push({ design: entry.design, rulerLines: [] });
+            prevDesignRef = entry.design;
+          }
+        }
+        return {
+          rulerLines: [],
+          past: filteredPast,
+          future: filteredFuture,
+        };
+      });
+    },
+
     undo: () => {
-      const { past, design, future } = get();
+      const { past, design, rulerLines, future, savedStatus } = get();
       if (past.length === 0) return;
       const previous = past[past.length - 1];
-      const nextScore = evaluateHabitatDesign(previous);
-      persistDraft(previous);
+      const designChanged = previous.design !== design;
+      const nextScore = designChanged ? evaluateHabitatDesign(previous.design) : get().score;
+      if (designChanged) {
+        persistDraft(previous.design);
+      }
       set({
-        design: previous,
+        design: previous.design,
         score: nextScore,
+        rulerLines: previous.rulerLines,
         past: past.slice(0, -1),
-        future: [design, ...future],
-        savedStatus: 'unsaved',
+        future: [{ design, rulerLines }, ...future],
+        savedStatus: designChanged ? 'unsaved' : savedStatus,
       });
     },
 
     redo: () => {
-      const { past, design, future } = get();
+      const { past, design, rulerLines, future, savedStatus } = get();
       if (future.length === 0) return;
       const next = future[0];
-      const nextScore = evaluateHabitatDesign(next);
-      persistDraft(next);
+      const designChanged = next.design !== design;
+      const nextScore = designChanged ? evaluateHabitatDesign(next.design) : get().score;
+      if (designChanged) {
+        persistDraft(next.design);
+      }
       set({
-        design: next,
+        design: next.design,
         score: nextScore,
-        past: [...past, design],
+        rulerLines: next.rulerLines,
+        past: [...past, { design, rulerLines }],
         future: future.slice(1),
-        savedStatus: 'unsaved',
+        savedStatus: designChanged ? 'unsaved' : savedStatus,
       });
     },
 

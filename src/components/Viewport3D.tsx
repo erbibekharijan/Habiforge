@@ -116,6 +116,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     view3DStyle,
     showLabels3D,
     theme,
+    conflictFocusOnly,
     isEditMode,
     toolMode,
     insideMode,
@@ -134,6 +135,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     view3DStyle,
     showLabels3D,
     theme,
+    conflictFocusOnly,
     isEditMode,
     toolMode,
     insideMode,
@@ -326,7 +328,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
 
     function updateProjectedLabels(isDraggingNow = false) {
-      const { design: d, score: s, showLabels3D: show, view3DStyle: style, insideMode: inside } = propsRef.current;
+      const {
+        design: d,
+        score: s,
+        showLabels3D: show,
+        view3DStyle: style,
+        insideMode: inside,
+        conflictFocusOnly: conflictOnly,
+      } = propsRef.current;
       const camDist = camera.position.distanceTo(controls.target);
       // Automatically tuck labels away when zoomed close, inside, or dragging so text never obscures the interior
       if (!show || !container || isDraggingNow || inside || camDist < 8.5) {
@@ -341,6 +350,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       for (const zone of d.zones) {
         const mod = d.modules.find((m) => m.id === zone.moduleId);
         if (!mod) continue;
+
+        const isCrit =
+          s.overlappingZoneIds.includes(zone.id) ||
+          s.outOfBoundsZoneIds.includes(zone.id) ||
+          s.issues.some((i) => i.severity === 'critical' && i.affectedIds.includes(zone.id));
+        const isWarn = s.issues.some(
+          (i) => i.severity !== 'critical' && i.affectedIds.includes(zone.id)
+        );
+        if (conflictOnly && !isCrit && !isWarn) continue;
+
         const envBox = getModuleUsableEnvelope(mod);
         const modEntry = moduleOffsets.get(mod.id);
         const modX = modEntry ? modEntry.currX : mod.x;
@@ -357,13 +376,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const sx = ((proj.x + 1) / 2) * w;
         const sy = ((-proj.y + 1) / 2) * h;
 
-        const isCrit =
-          s.overlappingZoneIds.includes(zone.id) ||
-          s.outOfBoundsZoneIds.includes(zone.id) ||
-          s.issues.some((i) => i.severity === 'critical' && i.affectedIds.includes(zone.id));
-        const isWarn = s.issues.some(
-          (i) => i.severity !== 'critical' && i.affectedIds.includes(zone.id)
-        );
         const cat = ZONE_CATALOG[zone.type];
 
         next.push({
@@ -1875,7 +1887,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       {showLabels3D && !compact && (
         <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden">
           {labels
-            .filter((l) => l.visible)
+            .filter((l) => l.visible && (!conflictFocusOnly || l.status !== 'ok'))
             .map((lbl) => (
               <button
                 key={lbl.zoneId}
@@ -1885,17 +1897,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                 className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded-[7px] border px-2 py-0.5 text-left transition-colors ${
                   selectedZoneId === lbl.zoneId
                     ? 'border-hf-primary bg-hf-panel text-hf-text'
-                    : lbl.status === 'crit'
+                    : lbl.status === 'crit' || lbl.status === 'warn'
                     ? 'border-hf-danger bg-hf-panel text-hf-danger'
-                    : lbl.status === 'warn'
-                    ? 'border-hf-warning bg-hf-panel text-hf-warning'
                     : 'border-hf-border bg-hf-panel/95 text-hf-muted hover:text-hf-text'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-xs font-semibold leading-tight whitespace-nowrap">
                   <span
                     className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: lbl.color }}
+                    style={{ backgroundColor: lbl.status !== 'ok' ? '#EF4444' : lbl.color }}
                   />
                   <span>{lbl.name}</span>
                 </div>

@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import { calculateValidBerthsForZone, computeSleepBerthGrid } from '@/src/engine/capacityEngine';
 import {
@@ -13,7 +14,7 @@ import {
 } from '@/src/engine/geometryEngine';
 import { evaluateEgressRoutes } from '@/src/engine/routeEngine';
 import { ViewportContextMenuRequest } from '@/src/components/Viewport3D';
-import { UITheme, ViewportTool } from '@/src/store/useHabitatStore';
+import { RulerLine, UITheme, ViewportTool } from '@/src/store/useHabitatStore';
 import {
   HabitatDesign,
   ModuleSpec,
@@ -35,6 +36,11 @@ interface Viewport2DProps {
   readOnly?: boolean;
   toolMode?: ViewportTool;
   showRoutes?: boolean;
+  rulerLines?: RulerLine[];
+  onAddRulerLine?: (line: Omit<RulerLine, 'id'>) => void;
+  onUpdateRulerLine?: (lineId: string, patch: Partial<Omit<RulerLine, 'id'>>, recordHistory?: boolean) => void;
+  onDeleteRulerLine?: (lineId: string) => void;
+  onClearRulerLines?: () => void;
   onSelectModule: (id: string | null) => void;
   onSelectZone: (id: string | null) => void;
   onSelectHatch: (id: string | null) => void;
@@ -59,6 +65,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   readOnly = false,
   toolMode = 'move',
   showRoutes = true,
+  rulerLines: rulerLinesProp,
+  onAddRulerLine,
+  onUpdateRulerLine,
+  onDeleteRulerLine,
+  onClearRulerLines,
   onSelectModule,
   onSelectZone,
   onSelectHatch,
@@ -72,6 +83,68 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   const worldGroupRef = useRef<SVGGElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [localRulerLines, setLocalRulerLines] = useState<RulerLine[]>([]);
+  const effectiveRulerLines = rulerLinesProp ?? localRulerLines;
+  const [activeRuler, setActiveRuler] = useState<{
+    x1: number;
+    z1: number;
+    x2: number;
+    z2: number;
+    mode: 'drag' | 'click';
+  } | null>(null);
+  const [hoverRulerPt, setHoverRulerPt] = useState<{ x: number; z: number } | null>(null);
+  const [hoveredRulerId, setHoveredRulerId] = useState<string | null>(null);
+  const [editingRuler, setEditingRuler] = useState<{
+    id: string;
+    handle: 'p1' | 'p2';
+    orig: RulerLine;
+    current: RulerLine;
+  } | null>(null);
+  const [clearRulerConfirmOpen, setClearRulerConfirmOpen] = useState(false);
+
+  const commitRulerLine = (line: Omit<RulerLine, 'id'>) => {
+    if (onAddRulerLine) {
+      onAddRulerLine(line);
+    } else {
+      setLocalRulerLines((prev) => [
+        ...prev,
+        {
+          id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          ...line,
+        },
+      ]);
+    }
+  };
+
+  const saveUpdatedRulerLine = (lineId: string, patch: Partial<Omit<RulerLine, 'id'>>) => {
+    if (onUpdateRulerLine) {
+      onUpdateRulerLine(lineId, patch, true);
+    } else {
+      setLocalRulerLines((prev) =>
+        prev.map((l) => (l.id === lineId ? { ...l, ...patch } : l))
+      );
+    }
+  };
+
+  const removeRulerLine = (lineId: string) => {
+    setHoveredRulerId((prev) => (prev === lineId ? null : prev));
+    if (onDeleteRulerLine) {
+      onDeleteRulerLine(lineId);
+    } else {
+      setLocalRulerLines((prev) => prev.filter((l) => l.id !== lineId));
+    }
+  };
+
+  const confirmClearRulerLines = () => {
+    setClearRulerConfirmOpen(false);
+    setActiveRuler(null);
+    setHoveredRulerId(null);
+    if (onClearRulerLines) {
+      onClearRulerLines();
+    } else {
+      setLocalRulerLines([]);
+    }
+  };
   const [dragFeedback, setDragFeedback] = useState<{
     zoneId: string;
     status: 'valid' | 'warning' | 'invalid';
@@ -137,6 +210,84 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   const blockedHatches = useMemo(() => new Set(score.blockedHatchIds), [score.blockedHatchIds]);
 
   const snapVal = (v: number) => (gridSnap ? Math.round(v * 4) / 4 : Number(v.toFixed(2)));
+  const snapRulerVal = (v: number) =>
+    gridSnap ? Math.round(v * 4) / 4 : Math.round(v * 20) / 20;
+
+  useEffect(() => {
+    if (toolMode !== 'ruler') {
+      setActiveRuler(null);
+      setHoverRulerPt(null);
+    }
+  }, [toolMode]);
+
+  useEffect(() => {
+    if (hoveredRulerId && !effectiveRulerLines.some((l) => l.id === hoveredRulerId)) {
+      setHoveredRulerId(null);
+    }
+  }, [effectiveRulerLines, hoveredRulerId]);
+
+  useEffect(() => {
+    if (!activeRuler && !editingRuler && effectiveRulerLines.length === 0 && !clearRulerConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (clearRulerConfirmOpen) {
+          setClearRulerConfirmOpen(false);
+          return;
+        }
+        if (editingRuler) {
+          setEditingRuler(null);
+          return;
+        }
+        if (activeRuler) {
+          setActiveRuler(null);
+          return;
+        }
+      }
+      if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        effectiveRulerLines.length > 0 &&
+        (toolMode === 'ruler' || (hoveredRulerId && !selectedZoneId)) &&
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+      ) {
+        e.preventDefault();
+        const targetId = hoveredRulerId ?? effectiveRulerLines[effectiveRulerLines.length - 1].id;
+        removeRulerLine(targetId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeRuler,
+    editingRuler,
+    effectiveRulerLines,
+    toolMode,
+    hoveredRulerId,
+    selectedZoneId,
+    clearRulerConfirmOpen,
+    onDeleteRulerLine,
+  ]);
+
+  const applyOrthoConstraint = (
+    x1: number,
+    z1: number,
+    rawX2: number,
+    rawZ2: number,
+    shiftKey: boolean
+  ): { x: number; z: number } => {
+    if (!shiftKey) {
+      return { x: snapRulerVal(rawX2), z: snapRulerVal(rawZ2) };
+    }
+    const dx = rawX2 - x1;
+    const dz = rawZ2 - z1;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return { x: x1, z: z1 };
+    const angle = Math.atan2(dz, dx);
+    const snappedAngle = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+    return {
+      x: snapRulerVal(x1 + Math.cos(snappedAngle) * dist),
+      z: snapRulerVal(z1 + Math.sin(snappedAngle) * dist),
+    };
+  };
 
   const clientToWorldMeters = (clientX: number, clientY: number): { x: number; z: number } | null => {
     const svg = svgRef.current;
@@ -210,6 +361,48 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           Math.min(2.5, Number((pinchRef.current.startZoom * (dist / pinchRef.current.startDist)).toFixed(2)))
         );
         setZoom(nextZoom);
+      }
+      return;
+    }
+
+    if (editingRuler) {
+      const world = clientToWorldMeters(e.clientX, e.clientY);
+      if (world) {
+        const fixedX = editingRuler.handle === 'p1' ? editingRuler.orig.x2 : editingRuler.orig.x1;
+        const fixedZ = editingRuler.handle === 'p1' ? editingRuler.orig.z2 : editingRuler.orig.z1;
+        const nextPt = applyOrthoConstraint(fixedX, fixedZ, world.x, world.z, e.shiftKey);
+        setEditingRuler((prev) =>
+          prev
+            ? {
+                ...prev,
+                current:
+                  prev.handle === 'p1'
+                    ? { ...prev.current, x1: nextPt.x, z1: nextPt.z }
+                    : { ...prev.current, x2: nextPt.x, z2: nextPt.z },
+              }
+            : null
+        );
+        setHoverRulerPt(nextPt);
+      }
+      return;
+    }
+
+    if (toolMode === 'ruler') {
+      const world = clientToWorldMeters(e.clientX, e.clientY);
+      if (world) {
+        if (activeRuler) {
+          const end = applyOrthoConstraint(
+            activeRuler.x1,
+            activeRuler.z1,
+            world.x,
+            world.z,
+            e.shiftKey
+          );
+          setActiveRuler((prev) => (prev ? { ...prev, x2: end.x, z2: end.z } : null));
+          setHoverRulerPt(end);
+        } else {
+          setHoverRulerPt({ x: snapRulerVal(world.x), z: snapRulerVal(world.z) });
+        }
       }
       return;
     }
@@ -299,6 +492,44 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       pinchRef.current = null;
     }
 
+    if (editingRuler) {
+      const { id, orig, current } = editingRuler;
+      const dist = Math.hypot(current.x2 - current.x1, current.z2 - current.z1);
+      const changed =
+        current.x1 !== orig.x1 ||
+        current.z1 !== orig.z1 ||
+        current.x2 !== orig.x2 ||
+        current.z2 !== orig.z2;
+      if (dist >= 0.05 && changed) {
+        saveUpdatedRulerLine(id, {
+          x1: current.x1,
+          z1: current.z1,
+          x2: current.x2,
+          z2: current.z2,
+        });
+      }
+      setEditingRuler(null);
+      return;
+    }
+
+    if (toolMode === 'ruler' && activeRuler) {
+      const dist = Math.hypot(activeRuler.x2 - activeRuler.x1, activeRuler.z2 - activeRuler.z1);
+      if (activeRuler.mode === 'drag') {
+        if (dist >= 0.1) {
+          commitRulerLine({
+            x1: activeRuler.x1,
+            z1: activeRuler.z1,
+            x2: activeRuler.x2,
+            z2: activeRuler.z2,
+          });
+          setActiveRuler(null);
+        } else {
+          setActiveRuler((prev) => (prev ? { ...prev, mode: 'click' } : null));
+        }
+      }
+      return;
+    }
+
     const ds = dragStateRef.current;
     if (ds?.moved && ds.zoneId && ds.origZone) {
       if (ds.mode === 'move') {
@@ -371,36 +602,159 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       }}
       onDrop={handleDropZone}
     >
-      {/* Subtle 2D HUD Controls */}
-      <div className="absolute top-4 right-4 z-10 flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-panel px-2.5 py-1 text-sm text-hf-text">
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.15).toFixed(2))))}
-          className="rounded px-2 py-0.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
-          title="Zoom out"
-        >
-          -
-        </button>
-        <span className="font-mono tabular-nums px-1">{Math.round(zoom * 100)}%</span>
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
-          className="rounded px-2 py-0.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
-          title="Zoom in"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
-          }}
-          className="rounded px-2 py-0.5 text-hf-primary hover:bg-hf-elevated hover:text-hf-primary-hover"
-        >
-          Fit
-        </button>
+      {/* Top-Right HUD Stack: Zoom Controls + Ruler HUD + Hover/Live Side Dimension Readout */}
+      <div className="pointer-events-none absolute top-4 right-4 z-10 flex flex-col items-end gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-panel px-2.5 py-1 text-sm text-hf-text">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.15).toFixed(2))))}
+            className="rounded px-2 py-0.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
+            title="Zoom out"
+          >
+            -
+          </button>
+          <span className="font-mono tabular-nums px-1">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+            className="rounded px-2 py-0.5 text-hf-muted hover:bg-hf-elevated hover:text-hf-text"
+            title="Zoom in"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            className="rounded px-2 py-0.5 text-hf-primary hover:bg-hf-elevated hover:text-hf-primary-hover"
+          >
+            Fit
+          </button>
+        </div>
+
+        {/* Ruler Tool HUD (Clear only — Ctrl+Z / Ctrl+Y handle Undo & Redo) */}
+        {(toolMode === 'ruler' || effectiveRulerLines.length > 0) && (
+          <div className="pointer-events-auto flex items-center gap-2 rounded-[7px] border border-hf-border bg-hf-panel/95 px-2.5 py-1.5 text-xs text-hf-text shadow-sm">
+            <span className="font-medium text-hf-primary">
+              {activeRuler
+                ? `Measuring: ${Math.hypot(activeRuler.x2 - activeRuler.x1, activeRuler.z2 - activeRuler.z1).toFixed(2)} m`
+                : toolMode === 'ruler'
+                ? 'Ruler (M): drag or click points · Shift ortho'
+                : `${effectiveRulerLines.length} ruler line${effectiveRulerLines.length === 1 ? '' : 's'}`}
+            </span>
+            {effectiveRulerLines.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearRulerConfirmOpen(true)}
+                className="rounded border border-hf-danger/35 bg-hf-danger/10 px-2 py-0.5 font-semibold text-hf-danger hover:bg-hf-danger/20 transition-colors"
+                title="Click to clear all ruler lines (cannot be undone)"
+              >
+                Clear All
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Large Easy-to-Read Side Dimension Readout when drawing, editing, or hovering a ruler line */}
+        {(() => {
+          const hoveredLine = hoveredRulerId
+            ? effectiveRulerLines.find((l) => l.id === hoveredRulerId) ?? null
+            : null;
+          const inspectLine = editingRuler
+            ? { ...editingRuler.current, isLive: true, label: 'Editing Ruler' }
+            : activeRuler && Math.hypot(activeRuler.x2 - activeRuler.x1, activeRuler.z2 - activeRuler.z1) >= 0.05
+            ? { ...activeRuler, isLive: true, label: 'Live Measurement' }
+            : hoveredLine
+            ? { ...hoveredLine, isLive: false, label: 'Ruler Dimensions' }
+            : null;
+          if (!inspectLine) return null;
+
+          const dx = Math.abs(inspectLine.x2 - inspectLine.x1);
+          const dz = Math.abs(inspectLine.z2 - inspectLine.z1);
+          const dist = Math.hypot(dx, dz);
+          const rawAngle = Math.abs((Math.atan2(inspectLine.z2 - inspectLine.z1, inspectLine.x2 - inspectLine.x1) * 180) / Math.PI);
+          const angle = rawAngle > 90 ? 180 - rawAngle : rawAngle;
+
+          return (
+            <div className="pointer-events-none w-56 rounded-[10px] border border-hf-border bg-hf-panel/95 p-3 shadow-lg backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`text-[11px] font-semibold uppercase tracking-wider ${
+                    inspectLine.isLive ? 'text-hf-info' : 'text-hf-warning'
+                  }`}
+                >
+                  {inspectLine.label}
+                </span>
+                <span className="font-mono text-[11px] text-hf-muted">
+                  {angle.toFixed(1)}°
+                </span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold tracking-tight text-hf-text tabular-nums">
+                {dist.toFixed(2)} m
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 border-t border-hf-border pt-2 font-mono text-xs tabular-nums">
+                <div>
+                  <div className="text-[10px] text-hf-muted">Width (ΔX)</div>
+                  <div className="font-semibold text-hf-text">{dx.toFixed(2)} m</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-hf-muted">Depth (ΔZ)</div>
+                  <div className="font-semibold text-hf-text">{dz.toFixed(2)} m</div>
+                </div>
+              </div>
+              <div className="mt-1.5 font-mono text-[10px] text-hf-muted tabular-nums">
+                ({inspectLine.x1.toFixed(2)}, {inspectLine.z1.toFixed(2)}) → ({inspectLine.x2.toFixed(2)}, {inspectLine.z2.toFixed(2)})
+              </div>
+              {!inspectLine.isLive && (
+                <div className="mt-1.5 border-t border-hf-border pt-1.5 text-[10px] text-hf-muted">
+                  Drag endpoints to resize · × or Del to remove · Ctrl+Z undo
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
+
+      {/* Clear All Ruler Lines Confirmation Dialog */}
+      {clearRulerConfirmOpen && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-sm rounded-[10px] border border-hf-border bg-hf-panel p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-hf-danger/15 text-hf-danger">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-bold text-hf-text">
+                  Clear All Ruler Lines?
+                </h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-hf-muted">
+                  All {effectiveRulerLines.length} measurement line
+                  {effectiveRulerLines.length === 1 ? '' : 's'} will be permanently cleared. This
+                  cannot be restored because Redo is not available after clearing all lines.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClearRulerConfirmOpen(false)}
+                className="rounded-[7px] border border-hf-border bg-hf-elevated px-3.5 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmClearRulerLines}
+                className="rounded-[7px] bg-hf-danger px-3.5 py-1.5 text-sm font-semibold text-hf-on-accent hover:opacity-90 transition-opacity"
+              >
+                Clear All Lines
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Drag feedback */}
       {dragFeedback && (
@@ -425,14 +779,23 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
       <svg
         ref={svgRef}
-        className="h-full w-full touch-none cursor-grab active:cursor-grabbing"
+        className={`h-full w-full touch-none ${
+          toolMode === 'ruler' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        }`}
         viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onPointerLeave={() => handlePointerUp()}
+        onPointerLeave={() => {
+          setHoverRulerPt(null);
+          handlePointerUp();
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
+          if (toolMode === 'ruler' && activeRuler) {
+            setActiveRuler(null);
+            return;
+          }
           if (readOnly || !onRequestContextMenu) return;
           const world = clientToWorldMeters(e.clientX, e.clientY);
           const targetMod =
@@ -466,7 +829,40 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             dragStateRef.current = null;
             return;
           }
-          if (e.button === 2) return;
+          if (e.button === 2) {
+            if (toolMode === 'ruler' && activeRuler) {
+              setActiveRuler(null);
+            }
+            return;
+          }
+          if (toolMode === 'ruler') {
+            const world = clientToWorldMeters(e.clientX, e.clientY);
+            if (!world) return;
+            if (activeRuler && activeRuler.mode === 'click') {
+              const end = applyOrthoConstraint(
+                activeRuler.x1,
+                activeRuler.z1,
+                world.x,
+                world.z,
+                e.shiftKey
+              );
+              const dist = Math.hypot(end.x - activeRuler.x1, end.z - activeRuler.z1);
+              if (dist >= 0.05) {
+                commitRulerLine({
+                  x1: activeRuler.x1,
+                  z1: activeRuler.z1,
+                  x2: end.x,
+                  z2: end.z,
+                });
+              }
+              setActiveRuler(null);
+            } else {
+              const sx = snapRulerVal(world.x);
+              const sz = snapRulerVal(world.z);
+              setActiveRuler({ x1: sx, z1: sz, x2: sx, z2: sz, mode: 'drag' });
+            }
+            return;
+          }
           if (e.target === svgRef.current) {
             onSelectModule(null);
             dragStateRef.current = {
@@ -515,7 +911,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             height={vbH + 1600}
             fill={showGrid ? 'url(#hf-grid-pattern)' : 'transparent'}
             onPointerDown={(e) => {
-              if (e.button === 2) return;
+              if (e.button === 2 || toolMode === 'ruler') return;
               onSelectModule(null);
               dragStateRef.current = {
                 mode: 'pan',
@@ -589,7 +985,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
               <g
                 key={mod.id}
                 onPointerDown={(e) => {
-                  if (e.button === 2) return;
+                  if (e.button === 2 || toolMode === 'ruler') return;
                   e.stopPropagation();
                   onSelectModule(mod.id);
                   if (readOnly || toolMode !== 'move') {
@@ -714,7 +1110,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                   fontWeight="600"
                   className={!readOnly && toolMode === 'move' && onUpdateModule ? 'cursor-move' : ''}
                   onPointerDown={(e) => {
-                    if (e.button === 2) return;
+                    if (e.button === 2 || toolMode === 'ruler') return;
                     e.stopPropagation();
                     onSelectModule(mod.id);
                     if (readOnly || toolMode !== 'move' || !onUpdateModule) {
@@ -762,6 +1158,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
               <g
                 key={hatch.id}
                 onPointerDown={(e) => {
+                  if (toolMode === 'ruler') return;
                   e.stopPropagation();
                   onSelectHatch(hatch.id);
                 }}
@@ -899,14 +1296,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             const zw = effLength * PX_PER_METER;
             const zh = effWidth * PX_PER_METER;
 
-            const strokeColor = isCrit
+            const isConflict = isCrit || isWarn;
+            const strokeColor = isConflict
               ? isLight
                 ? '#DC2626'
-                : '#DC6262'
-              : isWarn
-              ? isLight
-                ? '#0369A1'
-                : '#D9A441'
+                : '#EF4444'
               : isSel
               ? isLight
                 ? '#2B82D9'
@@ -990,6 +1384,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                     : 'cursor-move'
                 }
                 onPointerDown={(e) => {
+                  if (toolMode === 'ruler') return;
                   e.stopPropagation();
                   onSelectZone(zone.id);
                   if (e.button === 2) return;
@@ -1031,15 +1426,15 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                   height={zh}
                   rx={4}
                   fill={
-                    isCrit
+                    isCrit || isWarn
                       ? isLight
-                        ? 'rgba(220, 38, 38, 0.22)'
-                        : 'rgba(220, 98, 98, 0.24)'
+                        ? 'rgba(220, 38, 38, 0.2)'
+                        : 'rgba(239, 68, 68, 0.22)'
                       : cat.color
                   }
-                  fillOpacity={isCrit ? 0.3 : isLight ? 0.2 : 0.18}
+                  fillOpacity={isCrit || isWarn ? 0.28 : isLight ? 0.2 : 0.18}
                   stroke={strokeColor}
-                  strokeWidth={isSel || isCrit ? 2.4 : 1.4}
+                  strokeWidth={isSel || isCrit || isWarn ? 2.4 : 1.4}
                 />
 
                 {(() => {
@@ -1116,45 +1511,59 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                       stroke={isLight ? 'rgba(43, 130, 217, 0.45)' : 'rgba(107, 159, 232, 0.5)'}
                       strokeWidth={1}
                     />
-                    <text
-                      x={br.bx + br.bw / 2}
-                      y={br.bz + br.bh / 2 + 3}
-                      textAnchor="middle"
-                      fill={isLight ? '#0369A1' : 'rgba(230, 237, 243, 0.85)'}
-                      fontSize="8"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {br.stacked ? '2T' : '1T'}
-                    </text>
+                    {(!conflictFocusOnly || isCrit || isWarn) && (
+                      <text
+                        x={br.bx + br.bw / 2}
+                        y={br.bz + br.bh / 2 + 3}
+                        textAnchor="middle"
+                        fill={isLight ? '#0369A1' : 'rgba(230, 237, 243, 0.85)'}
+                        fontSize="8"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {br.stacked ? '2T' : '1T'}
+                      </text>
+                    )}
                   </g>
                 ))}
 
-                <text
-                  x={zx + zw / 2}
-                  y={zz + zh / 2 - 4}
-                  textAnchor="middle"
-                  fill={isLight ? '#1E293B' : '#E6EDF3'}
-                  fontSize="11"
-                  fontWeight="600"
-                  pointerEvents="none"
-                >
-                  {cat.shortLabel}
-                  {zone.type === 'sleep' && berthInfo ? ` (${berthInfo.validBerths})` : ''}
-                </text>
-                <text
-                  x={zx + zw / 2}
-                  y={zz + zh / 2 + 11}
-                  textAnchor="middle"
-                  fill={isLight ? '#64748B' : '#A0AAB7'}
-                  fontSize="9.5"
-                  fontFamily="JetBrains Mono, monospace"
-                  pointerEvents="none"
-                >
-                  {effLength.toFixed(1)}×{effWidth.toFixed(1)}m
-                  {zoneReport && zone.type !== 'sleep' && zoneReport.availableCount !== null
-                    ? ` · ${zoneReport.availableCount}`
-                    : ''}
-                </text>
+                {(!conflictFocusOnly || isCrit || isWarn) && (
+                  <>
+                    <text
+                      x={zx + zw / 2}
+                      y={zz + zh / 2 - 4}
+                      textAnchor="middle"
+                      fill={
+                        isCrit || isWarn
+                          ? isLight
+                            ? '#DC2626'
+                            : '#F87171'
+                          : isLight
+                          ? '#1E293B'
+                          : '#E6EDF3'
+                      }
+                      fontSize="11"
+                      fontWeight="600"
+                      pointerEvents="none"
+                    >
+                      {cat.shortLabel}
+                      {zone.type === 'sleep' && berthInfo ? ` (${berthInfo.validBerths})` : ''}
+                    </text>
+                    <text
+                      x={zx + zw / 2}
+                      y={zz + zh / 2 + 11}
+                      textAnchor="middle"
+                      fill={isLight ? '#64748B' : '#A0AAB7'}
+                      fontSize="9.5"
+                      fontFamily="JetBrains Mono, monospace"
+                      pointerEvents="none"
+                    >
+                      {effLength.toFixed(1)}×{effWidth.toFixed(1)}m
+                      {zoneReport && zone.type !== 'sleep' && zoneReport.availableCount !== null
+                        ? ` · ${zoneReport.availableCount}`
+                        : ''}
+                    </text>
+                  </>
+                )}
 
                 {/* Resize handle when selected & editable */}
                 {isSel && !readOnly && !zone.locked && (
@@ -1195,6 +1604,351 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
               fill="url(#hf-grid-overlay)"
               pointerEvents="none"
             />
+          )}
+
+          {/* 2D Ruler Measurement Lines & End-Positioned Dimensions */}
+          {[
+            ...effectiveRulerLines.map((l) => {
+              const liveEdit = editingRuler && editingRuler.id === l.id ? editingRuler.current : l;
+              return { ...liveEdit, isLive: editingRuler?.id === l.id };
+            }),
+            ...(activeRuler
+              ? [{ id: '__live_ruler__', ...activeRuler, isLive: true }]
+              : []),
+          ].map((line) => {
+            const isBeingEdited = editingRuler?.id === line.id;
+            const p1x = line.x1 * PX_PER_METER;
+            const p1y = line.z1 * PX_PER_METER;
+            const p2x = line.x2 * PX_PER_METER;
+            const p2y = line.z2 * PX_PER_METER;
+            const dxM = line.x2 - line.x1;
+            const dzM = line.z2 - line.z1;
+            const distM = Math.hypot(dxM, dzM);
+            const lenPx = Math.hypot(p2x - p1x, p2y - p1y);
+            const ux = lenPx > 0.001 ? (p2x - p1x) / lenPx : 1;
+            const uy = lenPx > 0.001 ? (p2y - p1y) / lenPx : 0;
+            const nx = -uy;
+            const ny = ux;
+            const isHovered = !line.isLive && hoveredRulerId === line.id;
+            const isAngled = Math.abs(dxM) > 0.12 && Math.abs(dzM) > 0.12;
+            const angleDeg = Math.abs((Math.atan2(dzM, dxM) * 180) / Math.PI);
+            const displayAngle = angleDeg > 90 ? 180 - angleDeg : angleDeg;
+            const strokeCol = line.isLive
+              ? isLight
+                ? '#0284C7'
+                : '#38BDF8'
+              : isHovered
+              ? isLight
+                ? '#B45309'
+                : '#FBBF24'
+              : isLight
+              ? '#D97706'
+              : '#F59E0B';
+            const badgeBg = isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(13, 17, 23, 0.96)';
+            const badgeText = isLight ? '#0F172A' : '#F8FAFC';
+
+            // Generate 0.5m and 1.0m ruler ticks along the drawn line
+            const ticks: Array<{
+              x1: number;
+              y1: number;
+              x2: number;
+              y2: number;
+              major: boolean;
+            }> = [];
+            if (distM >= 0.5) {
+              const stepM = 0.5;
+              const maxSteps = Math.min(80, Math.floor(distM / stepM));
+              for (let s = 1; s <= maxSteps; s++) {
+                const m = s * stepM;
+                if (m >= distM - 0.12) break;
+                const frac = m / distM;
+                const tx = p1x + (p2x - p1x) * frac;
+                const ty = p1y + (p2y - p1y) * frac;
+                const major = s % 2 === 0;
+                const tickLen = major ? 6 : 3.5;
+                ticks.push({
+                  x1: tx - nx * tickLen,
+                  y1: ty - ny * tickLen,
+                  x2: tx + nx * tickLen,
+                  y2: ty + ny * tickLen,
+                  major,
+                });
+              }
+            }
+
+            const mainLabel = `${distM.toFixed(2)} m`;
+            const subLabel = isAngled
+              ? `ΔX ${Math.abs(dxM).toFixed(2)} · ΔZ ${Math.abs(dzM).toFixed(2)} · ${displayAngle.toFixed(0)}°`
+              : '';
+            const pillW = Math.max(
+              72,
+              (subLabel ? Math.max(mainLabel.length * 8.2, subLabel.length * 6.0) : mainLabel.length * 8.6) + 18
+            );
+            const pillH = subLabel ? 33 : 22;
+
+            // Place dimension badge cleanly BEYOND the end endpoint (p2x, p2y) so it never covers the satellite center
+            const dirX = ux >= 0 ? 1 : -1;
+            const dirY = uy >= 0 ? 1 : -1;
+            const badgeX =
+              Math.abs(ux) >= 0.35
+                ? p2x + dirX * (pillW / 2 + 14)
+                : p2x + ux * 14;
+            const badgeY =
+              Math.abs(ux) >= 0.35
+                ? p2y + uy * 14
+                : p2y + dirY * (pillH / 2 + 14);
+
+            const isCommittedLine = !line.isLive || isBeingEdited;
+
+            return (
+              <g
+                key={line.id}
+                onPointerEnter={() => {
+                  if (isCommittedLine) setHoveredRulerId(line.id);
+                }}
+                onPointerLeave={() => {
+                  if (isCommittedLine) {
+                    setHoveredRulerId((prev) => (prev === line.id ? null : prev));
+                  }
+                }}
+              >
+                {/* Wide invisible hover hit-target along line (disabled during Move mode so zone dragging underneath is unobstructed) */}
+                {isCommittedLine && !(toolMode === 'move' && !readOnly) && (
+                  <line
+                    x1={p1x}
+                    y1={p1y}
+                    x2={p2x}
+                    y2={p2y}
+                    stroke="transparent"
+                    strokeWidth={18}
+                    pointerEvents="stroke"
+                  />
+                )}
+                {/* Subtle guide shadow */}
+                <line
+                  x1={p1x}
+                  y1={p1y}
+                  x2={p2x}
+                  y2={p2y}
+                  stroke={isLight ? 'rgba(255,255,255,0.75)' : 'rgba(13,17,23,0.75)'}
+                  strokeWidth={isHovered ? 6 : 4}
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+                {/* Main ruler line */}
+                <line
+                  x1={p1x}
+                  y1={p1y}
+                  x2={p2x}
+                  y2={p2y}
+                  stroke={strokeCol}
+                  strokeWidth={isHovered ? 2.8 : 2}
+                  strokeDasharray={line.isLive ? '5 3' : undefined}
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+                {/* Perpendicular end witness ticks */}
+                <line
+                  x1={p1x - nx * 8}
+                  y1={p1y - ny * 8}
+                  x2={p1x + nx * 8}
+                  y2={p1y + ny * 8}
+                  stroke={strokeCol}
+                  strokeWidth={1.8}
+                  pointerEvents="none"
+                />
+                <line
+                  x1={p2x - nx * 8}
+                  y1={p2y - ny * 8}
+                  x2={p2x + nx * 8}
+                  y2={p2y + ny * 8}
+                  stroke={strokeCol}
+                  strokeWidth={1.8}
+                  pointerEvents="none"
+                />
+                {/* Graduated ruler ticks */}
+                {ticks.map((tk, i) => (
+                  <line
+                    key={i}
+                    x1={tk.x1}
+                    y1={tk.y1}
+                    x2={tk.x2}
+                    y2={tk.y2}
+                    stroke={strokeCol}
+                    strokeWidth={tk.major ? 1.4 : 1}
+                    strokeOpacity={tk.major ? 0.9 : 0.6}
+                    pointerEvents="none"
+                  />
+                ))}
+                {/* Draggable endpoint handles on committed lines (drag either end to resize/edit line) */}
+                {isCommittedLine ? (
+                  <>
+                    <g
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        setEditingRuler({
+                          id: line.id,
+                          handle: 'p1',
+                          orig: { id: line.id, x1: line.x1, z1: line.z1, x2: line.x2, z2: line.z2 },
+                          current: { id: line.id, x1: line.x1, z1: line.z1, x2: line.x2, z2: line.z2 },
+                        });
+                      }}
+                    >
+                      <circle cx={p1x} cy={p1y} r={10} fill="transparent" />
+                      <circle
+                        cx={p1x}
+                        cy={p1y}
+                        r={isHovered || isBeingEdited ? 5.5 : 4.2}
+                        fill={badgeBg}
+                        stroke={strokeCol}
+                        strokeWidth={2}
+                      />
+                    </g>
+                    <g
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        setEditingRuler({
+                          id: line.id,
+                          handle: 'p2',
+                          orig: { id: line.id, x1: line.x1, z1: line.z1, x2: line.x2, z2: line.z2 },
+                          current: { id: line.id, x1: line.x1, z1: line.z1, x2: line.x2, z2: line.z2 },
+                        });
+                      }}
+                    >
+                      <circle cx={p2x} cy={p2y} r={10} fill="transparent" />
+                      <circle
+                        cx={p2x}
+                        cy={p2y}
+                        r={isHovered || isBeingEdited ? 5.5 : 4.2}
+                        fill={badgeBg}
+                        stroke={strokeCol}
+                        strokeWidth={2}
+                      />
+                    </g>
+                  </>
+                ) : (
+                  <>
+                    <circle cx={p1x} cy={p1y} r={3.5} fill={strokeCol} pointerEvents="none" />
+                    <circle cx={p2x} cy={p2y} r={3.5} fill={strokeCol} pointerEvents="none" />
+                  </>
+                )}
+
+                {/* End-Positioned Dimension Pill Badge + Corner Delete Button */}
+                {distM >= 0.05 && (
+                  <g transform={`translate(${badgeX}, ${badgeY})`}>
+                    {/* Thin leader connecting endpoint to end pill */}
+                    <line
+                      x1={p2x - badgeX}
+                      y1={p2y - badgeY}
+                      x2={0}
+                      y2={0}
+                      stroke={strokeCol}
+                      strokeWidth={1}
+                      strokeDasharray="2 2"
+                      strokeOpacity={0.75}
+                      pointerEvents="none"
+                    />
+                    <rect
+                      x={-pillW / 2}
+                      y={-pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={5}
+                      fill={badgeBg}
+                      stroke={strokeCol}
+                      strokeWidth={isHovered ? 2 : 1.3}
+                      className={line.isLive ? '' : 'cursor-pointer'}
+                    />
+                    <text
+                      x={0}
+                      y={subLabel ? -2.5 : 4}
+                      textAnchor="middle"
+                      fill={badgeText}
+                      fontSize="11.5"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                      pointerEvents="none"
+                    >
+                      {mainLabel}
+                    </text>
+                    {subLabel && (
+                      <text
+                        x={0}
+                        y={10.5}
+                        textAnchor="middle"
+                        fill={strokeCol}
+                        fontSize="8.5"
+                        fontWeight="600"
+                        fontFamily="JetBrains Mono, monospace"
+                        pointerEvents="none"
+                      >
+                        {subLabel}
+                      </text>
+                    )}
+
+                    {/* Per-line delete button cleanly anchored at top-right corner of end badge */}
+                    {!line.isLive && (
+                      <g
+                        transform={`translate(${pillW / 2}, ${-pillH / 2})`}
+                        className="cursor-pointer"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          removeRulerLine(line.id);
+                        }}
+                      >
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={7.5}
+                          fill={badgeBg}
+                          stroke={strokeCol}
+                          strokeWidth={1.3}
+                        />
+                        <text
+                          x={0}
+                          y={3.2}
+                          textAnchor="middle"
+                          fill={strokeCol}
+                          fontSize="10.5"
+                          fontWeight="700"
+                        >
+                          ×
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Hover snap reticle when Ruler tool is active */}
+          {toolMode === 'ruler' && hoverRulerPt && (
+            <g
+              transform={`translate(${hoverRulerPt.x * PX_PER_METER}, ${
+                hoverRulerPt.z * PX_PER_METER
+              })`}
+              pointerEvents="none"
+            >
+              <circle
+                cx={0}
+                cy={0}
+                r={4.5}
+                fill="none"
+                stroke={isLight ? '#0284C7' : '#38BDF8'}
+                strokeWidth={1.5}
+              />
+              <circle
+                cx={0}
+                cy={0}
+                r={1.6}
+                fill={isLight ? '#0284C7' : '#38BDF8'}
+              />
+            </g>
           )}
         </g>
       </svg>
