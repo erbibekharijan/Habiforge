@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Volume2, VolumeX } from 'lucide-react';
+import { ArrowUpRight, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
 import { OrbitalViewport } from './components/OrbitalViewport';
+import { HabiForgeEditor } from './components/editor/HabiForgeEditor';
 
 type AppRoute = '/' | '/app';
 
@@ -124,38 +125,7 @@ export default function App() {
           </div>
         </>
       ) : (
-        <section className="relative flex h-screen w-screen flex-col items-center justify-center overflow-hidden bg-[#04060A] px-6 text-center">
-          {/* Subtle Hairline Geometric Reticle Rings */}
-          <div
-            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-20"
-            aria-hidden="true"
-          >
-            <div className="h-[420px] w-[420px] rounded-full border border-slate-500/40" />
-            <div className="absolute h-[640px] w-[640px] rounded-full border border-slate-600/30" />
-            <div className="absolute h-px w-full bg-slate-700/35" />
-            <div className="absolute h-full w-px bg-slate-700/35" />
-          </div>
-
-          <div className="relative z-10 flex max-w-md flex-col items-center">
-            <p className="font-mono-cad text-xs tracking-wide text-slate-400">
-              HabitForge · TeamTitanX.StarForge.26
-            </p>
-            <h1 className="font-display mt-3 text-4xl font-semibold tracking-tight text-slate-50 sm:text-5xl">
-              Coming Soon
-            </h1>
-            <p className="mt-4 text-sm leading-relaxed text-slate-400">
-              The HabitForge orbital habitat workspace is currently in final assembly.
-            </p>
-            <button
-              type="button"
-              onClick={handleBackHome}
-              className="mt-8 flex h-11 cursor-pointer items-center gap-2 border border-white/25 bg-[#080C14] px-6 text-xs font-semibold tracking-wide text-slate-100 transition-colors hover:border-white/50 hover:bg-[#0D1320] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 whitespace-nowrap"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Back to Home</span>
-            </button>
-          </div>
-        </section>
+        <HabiForgeEditor onExitToHome={handleBackHome} />
       )}
 
       {/* Spatial Iris Aperture Transition Overlay */}
