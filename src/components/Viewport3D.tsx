@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import {
   boxesOverlap3D,
@@ -19,6 +20,7 @@ import {
   buildSurfaceCommsRoofArray,
   buildSurfaceEnvironment,
   createSceneTexturePack,
+  disposeSceneTexturePack,
   SceneTexturePack,
 } from '@/src/engine/sceneBuilders3D';
 import { UITheme, View3DStyle, ViewportTool } from '@/src/store/useHabitatStore';
@@ -190,7 +192,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.94;
+    renderer.toneMappingExposure = 1.04;
     renderer.setPixelRatio(isSoftwareGl || compact ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareGl && !compact;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -202,12 +204,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const scene = new THREE.Scene();
 
-    if (!compact) {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      scene.environmentIntensity = 0.45;
-      pmrem.dispose();
-    }
+    // Always generate RoomEnvironment IBL so metals look richly reflective in both main and compact previews
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.88;
+    pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(
       40,
@@ -230,36 +232,45 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     controls.maxDistance = 48;
     controls.target.set(0, 0.3, 0);
 
-    // Three-point aerospace lighting + crisp interior fill
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, compact ? 1.25 : 0.95);
+    // Three-point aerospace studio lighting + GPU softbox specular catch-light along curved metal hull
+    const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x0b1220, compact ? 1.15 : 0.78);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6ea, 2.35);
-    keyLight.position.set(18, 22, 16);
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.55);
+    keyLight.position.set(16, 20, 18);
     keyLight.castShadow = !isSoftwareGl && !compact;
     if (keyLight.castShadow) {
       keyLight.shadow.mapSize.set(2048, 2048);
-      keyLight.shadow.camera.left = -30;
-      keyLight.shadow.camera.right = 30;
-      keyLight.shadow.camera.top = 26;
-      keyLight.shadow.camera.bottom = -26;
-      keyLight.shadow.camera.far = 90;
+      keyLight.shadow.camera.left = -18;
+      keyLight.shadow.camera.right = 18;
+      keyLight.shadow.camera.top = 12;
+      keyLight.shadow.camera.bottom = -12;
+      keyLight.shadow.camera.near = 4;
+      keyLight.shadow.camera.far = 55;
       keyLight.shadow.bias = -0.0004;
-      keyLight.shadow.normalBias = 0.025;
+      keyLight.shadow.normalBias = 0.02;
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.25);
-    rimLight.position.set(-16, 8, -14);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 1.35);
+    rimLight.position.set(-16, 10, -14);
     scene.add(rimLight);
 
-    const interiorLight = new THREE.PointLight(0xe0f2fe, 1.05, 42, 1.1);
-    interiorLight.position.set(0, 3.0, 6.2);
+    const interiorLight = new THREE.PointLight(0xfffbeb, 1.65, 48, 0.95);
+    interiorLight.position.set(0, 2.4, 7.2);
     scene.add(interiorLight);
 
-    const moduleLight = new THREE.PointLight(0xf8fafc, 1.35, 20, 1.0);
-    moduleLight.position.set(0, 1.8, 0.4);
+    const moduleLight = new THREE.PointLight(0xf8fafc, 1.45, 24, 0.95);
+    moduleLight.position.set(0, 1.8, 0.6);
     scene.add(moduleLight);
+
+    if (!isSoftwareGl && !compact) {
+      RectAreaLightUniformsLib.init();
+      const studioSoftbox = new THREE.RectAreaLight(0xf8fafc, 2.8, 22, 5.5);
+      studioSoftbox.position.set(0, 10.5, 6.2);
+      studioSoftbox.lookAt(0, 0, 0);
+      scene.add(studioSoftbox);
+    }
 
     const envRoot = new THREE.Group();
     const gridGroup = new THREE.Group();
@@ -274,31 +285,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     let renderDirty = false;
     let disposed = false;
 
-    const textures = createSceneTexturePack(() => requestRender());
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    textures.hullTex.anisotropy = maxAniso;
-    textures.hullNormalTex.anisotropy = maxAniso;
-    textures.linerTex.anisotropy = maxAniso;
-    textures.floorTex.anisotropy = maxAniso;
-    textures.solarTex.anisotropy = maxAniso;
-    textures.phasedArrayTex.anisotropy = maxAniso;
-    textures.medTex.anisotropy = maxAniso;
-    textures.workScreenTex.anisotropy = maxAniso;
-    textures.ecgScreenTex.anisotropy = maxAniso;
-    textures.bathTileTex.anisotropy = maxAniso;
-    textures.earthTex.anisotropy = maxAniso;
-    textures.earthCloudsTex.anisotropy = maxAniso;
-    textures.moonTex.anisotropy = Math.min(2, maxAniso);
-    textures.moonNormalTex.anisotropy = Math.min(2, maxAniso);
-    textures.moonRoughnessTex.anisotropy = Math.min(2, maxAniso);
-    textures.marsTex.anisotropy = maxAniso;
-    textures.marsNormalTex.anisotropy = maxAniso;
-    textures.marsRoughnessTex.anisotropy = maxAniso;
-    textures.rockTex.anisotropy = maxAniso;
-    textures.rockNormalTex.anisotropy = maxAniso;
-    textures.concreteTex.anisotropy = maxAniso;
-    textures.concreteNormalTex.anisotropy = maxAniso;
-    textures.marsBackdropTex.anisotropy = maxAniso;
+    const textures = createSceneTexturePack(() => requestRender(), maxAniso);
 
     const moduleOffsets = new Map<string, { targetX: number; currX: number; group: THREE.Group }>();
     const zoneGroups = new Map<string, THREE.Group>();
@@ -365,9 +353,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const modX = modEntry ? modEntry.currX : mod.x;
         const yLift = style === 'exploded' ? 0.5 : 0;
 
+        const isFrontRow = zone.z > 0.25;
+        const labelHeight = isFrontRow
+          ? Math.min(zone.height, 1.38)
+          : Math.min(zone.height, 2.2) + 0.18;
+
         proj.set(
           modX + zone.x,
-          mod.y + envBox.deckOffsetFromCenterY + zone.y + zone.height + 0.52 + yLift,
+          mod.y + envBox.deckOffsetFromCenterY + zone.y + labelHeight + yLift,
           mod.z + zone.z
         );
         proj.project(camera);
@@ -981,9 +974,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       textures,
     };
 
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
     requestRender();
 
     return () => {
@@ -1002,7 +992,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
-      Object.values(textures).forEach((tex) => tex.dispose());
+      envTarget.dispose();
+      disposeSceneTexturePack(textures);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -1085,12 +1076,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     gridGroup.clear();
 
     const gridHelper = new THREE.GridHelper(
-      36,
-      36,
-      isLight ? 0x2b82d9 : 0x6b9fe8,
-      isLight ? 0xc2d5e8 : 0x303b49
+      56,
+      56,
+      isLight ? 0x2b82d9 : 0x2f5a91,
+      isLight ? 0xc2d5e8 : 0x15253d
     );
-    gridHelper.position.y = -2.52;
+    gridHelper.position.y = -3.05;
     gridHelper.renderOrder = -1;
     gridHelper.userData = { ignoreRaycast: true };
     const mats = Array.isArray(gridHelper.material)
@@ -1098,7 +1089,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       : [gridHelper.material];
     for (const mat of mats) {
       mat.transparent = true;
-      mat.opacity = isLight ? 0.55 : 0.38;
+      mat.opacity = isLight ? 0.55 : 0.62;
       mat.depthWrite = false;
     }
     gridGroup.add(gridHelper);
@@ -1158,42 +1149,45 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const env = design.mission.environment;
     if (env === 'orbit') {
       scene.fog = null;
-      hemiLight.color.setHex(0xcbdcf5);
-      hemiLight.groundColor.setHex(0x0a101d);
-      hemiLight.intensity = compact ? 0.78 : 0.44;
-      keyLight.color.setHex(0xfff6ea);
-      keyLight.intensity = 2.05;
-      keyLight.position.set(18, 22, 16);
-      rimLight.color.setHex(0x38bdf8);
-      rimLight.intensity = 0.82;
-      rimLight.position.set(-16, 8, -14);
+      scene.environmentIntensity = 0.92;
+      hemiLight.color.setHex(0xdce6f5);
+      hemiLight.groundColor.setHex(0x0b111e);
+      hemiLight.intensity = compact ? 0.92 : 0.62;
+      keyLight.color.setHex(0xfff7ed);
+      keyLight.intensity = 2.45;
+      keyLight.position.set(16, 20, 18);
+      rimLight.color.setHex(0x93c5fd);
+      rimLight.intensity = 1.15;
+      rimLight.position.set(-16, 10, -14);
       controls.minPolarAngle = propsRef.current.insideMode ? 0.2 : 0;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.82 : Math.PI;
       buildOrbitalBackdropScene(envRoot, textures);
     } else if (env === 'mars') {
       scene.fog = new THREE.FogExp2(0x472d21, 0.0045);
-      hemiLight.color.setHex(0xa38973);
+      scene.environmentIntensity = 0.76;
+      hemiLight.color.setHex(0xb89c84);
       hemiLight.groundColor.setHex(0x2a160e);
-      hemiLight.intensity = compact ? 0.56 : 0.34;
+      hemiLight.intensity = compact ? 0.7 : 0.48;
       keyLight.color.setHex(0xffe6ca);
-      keyLight.intensity = 1.85;
+      keyLight.intensity = 2.05;
       keyLight.position.set(-22, 13, -36);
       rimLight.color.setHex(0xc98a5b);
-      rimLight.intensity = 0.42;
+      rimLight.intensity = 0.56;
       rimLight.position.set(18, 10, 16);
       controls.minPolarAngle = 0.12;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
       buildSurfaceEnvironment(envRoot, env, textures);
     } else {
       scene.fog = null;
-      hemiLight.color.setHex(0x7a8ca6);
+      scene.environmentIntensity = 0.72;
+      hemiLight.color.setHex(0x94a3b8);
       hemiLight.groundColor.setHex(0x04060a);
-      hemiLight.intensity = compact ? 0.46 : 0.22;
-      keyLight.color.setHex(0xf1f5f9);
-      keyLight.intensity = 1.65;
+      hemiLight.intensity = compact ? 0.58 : 0.36;
+      keyLight.color.setHex(0xf8fafc);
+      keyLight.intensity = 1.95;
       keyLight.position.set(-28, 13, -24);
-      rimLight.color.setHex(0x60a5fa);
-      rimLight.intensity = 0.34;
+      rimLight.color.setHex(0x93c5fd);
+      rimLight.intensity = 0.52;
       rimLight.position.set(-18, 18, -32);
       controls.minPolarAngle = 0.12;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
@@ -1214,53 +1208,85 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
     const blockedHatchSet = new Set(score.blockedHatchIds);
 
-    textures.hullTex.repeat.set(3, 2);
-    textures.hullNormalTex.repeat.set(3, 2);
-    textures.linerTex.repeat.set(4, 2);
+    textures.hullTex.repeat.set(4, 3);
+    textures.hullNormalTex.repeat.set(4, 3);
+    textures.hullRoughnessTex.repeat.set(4, 3);
+    textures.linerTex.repeat.set(6, 4);
+    textures.linerNormalTex.repeat.set(6, 4);
 
-    const hullOuterMat = new THREE.MeshStandardMaterial({
+    const hullOuterMat = new THREE.MeshPhysicalMaterial({
       map: textures.hullTex,
       normalMap: textures.hullNormalTex,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      color: 0xd4dfec,
-      roughness: 0.28,
-      metalness: 0.8,
-    });
-    const hullCutMat = new THREE.MeshStandardMaterial({
-      map: textures.hullTex,
-      normalMap: textures.hullNormalTex,
-      normalScale: new THREE.Vector2(0.65, 0.65),
-      color: 0x7b8ea8,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: textures.hullRoughnessTex,
+      color: 0xffffff,
       roughness: 0.36,
-      metalness: 0.72,
+      metalness: 0.9,
+      anisotropy: 0.78,
+      clearcoat: 0.16,
+      clearcoatRoughness: 0.24,
+      envMapIntensity: 1.35,
+    });
+    const hullCutMat = new THREE.MeshPhysicalMaterial({
+      map: textures.hullTex,
+      normalMap: textures.hullNormalTex,
+      normalScale: new THREE.Vector2(0.92, 0.92),
+      roughnessMap: textures.hullRoughnessTex,
+      color: 0xffffff,
+      roughness: 0.38,
+      metalness: 0.88,
+      anisotropy: 0.78,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.26,
+      envMapIntensity: 1.32,
       side: THREE.DoubleSide,
     });
     const innerLinerMat = new THREE.MeshStandardMaterial({
       map: textures.linerTex,
-      color: 0xf1f5f9,
-      roughness: 0.62,
-      metalness: 0.08,
+      normalMap: textures.linerNormalTex,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      color: 0xf8fafc,
+      emissive: 0x1e293b,
+      emissiveIntensity: 0.12,
+      roughness: 0.72,
+      metalness: 0.04,
       side: THREE.BackSide,
     });
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.3,
-      metalness: 0.88,
+    const ringMat = new THREE.MeshPhysicalMaterial({
+      color: 0x3b4758,
+      roughness: 0.26,
+      metalness: 0.92,
+      anisotropy: 0.6,
+      envMapIntensity: 1.25,
     });
-    const titaniumTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      roughness: 0.25,
-      metalness: 0.88,
+    const titaniumTrimMat = new THREE.MeshPhysicalMaterial({
+      color: 0xc2cedc,
+      roughness: 0.2,
+      metalness: 0.94,
+      anisotropy: 0.72,
+      envMapIntensity: 1.35,
     });
-    const kaptonGoldMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      roughness: 0.24,
-      metalness: 0.9,
+    const kaptonGoldMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: textures.goldFoilTex,
+      bumpMap: textures.goldFoilBumpTex,
+      bumpScale: 0.036,
+      roughness: 0.18,
+      metalness: 0.96,
+      envMapIntensity: 1.45,
+    });
+    const brassAnodizedMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdca83e,
+      roughness: 0.22,
+      metalness: 0.94,
+      anisotropy: 0.55,
+      envMapIntensity: 1.35,
     });
     const ledStripMat = new THREE.MeshStandardMaterial({
-      color: 0xe0f2fe,
-      emissive: 0x38bdf8,
-      emissiveIntensity: 0.95,
+      color: 0xf8fafc,
+      emissive: 0xfef3c7,
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
     });
 
     design.modules.forEach((mod: ModuleSpec, modIdx: number) => {
@@ -1291,128 +1317,337 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           })
         : hullCutMat;
 
+      const modZones = design.zones.filter((z) => z.moduleId === mod.id);
+
       if (mod.shape === 'cylindrical') {
         const radius = Math.min(mod.width, mod.height) / 2;
         const isCutaway = view3DStyle !== 'exterior';
+        const thetaStart = Math.PI * 0.37;
+        const thetaBottom =
+          Math.PI * 2 -
+          Math.asin(Math.min(0.92, Math.abs(envBox.deckOffsetFromCenterY) / Math.max(0.1, radius)));
+        const thetaLength = thetaBottom - thetaStart;
+
+        const defaultCutStartFrac = modIdx === 0 ? -0.41 : -0.38;
+        const defaultCutEndFrac = modIdx === 0 ? 0.34 : 0.41;
+        let cutStartX = -mod.length / 2;
+        let cutEndX = mod.length / 2;
+        if (isCutaway) {
+          if (modZones.length > 0) {
+            let minZX = Infinity;
+            let maxZX = -Infinity;
+            for (const z of modZones) {
+              const zb = getZoneLocalBounds3D(z);
+              if (zb.minX < minZX) minZX = zb.minX;
+              if (zb.maxX > maxZX) maxZX = zb.maxX;
+            }
+            cutStartX = Math.max(-mod.length / 2, Math.min(mod.length * defaultCutStartFrac, minZX - 0.14));
+            cutEndX = Math.min(mod.length / 2, Math.max(mod.length * defaultCutEndFrac, maxZX + 0.14));
+          } else {
+            cutStartX = mod.length * defaultCutStartFrac;
+            cutEndX = mod.length * defaultCutEndFrac;
+          }
+        }
+
+        const leftCollarLen = isCutaway ? Math.max(0, cutStartX - -mod.length / 2) : 0;
+        const rightCollarLen = isCutaway ? Math.max(0, mod.length / 2 - cutEndX) : 0;
+        const cutLen = isCutaway ? Math.max(0.4, cutEndX - cutStartX) : mod.length;
+        const cutMidX = isCutaway ? (cutStartX + cutEndX) / 2 : 0;
+        const linerR = radius - 0.095;
+
+        // Closed 360° open-ended metallic hull collars + inner quilted liner at left & right ends
+        if (isCutaway && leftCollarLen > 0.12) {
+          const leftCollarGeo = new THREE.CylinderGeometry(radius, radius, leftCollarLen, 52, 1, true);
+          leftCollarGeo.rotateZ(Math.PI / 2);
+          const leftCollar = new THREE.Mesh(
+            leftCollarGeo,
+            isDamaged ? shellTintMat : hullOuterMat
+          );
+          leftCollar.position.x = -mod.length / 2 + leftCollarLen / 2;
+          leftCollar.castShadow = true;
+          leftCollar.receiveShadow = true;
+          leftCollar.userData = { moduleId: mod.id };
+          modGroup.add(leftCollar);
+
+          const leftCollarLinerGeo = new THREE.CylinderGeometry(linerR, linerR, leftCollarLen, 48, 1, true);
+          leftCollarLinerGeo.rotateZ(Math.PI / 2);
+          const leftCollarLiner = new THREE.Mesh(
+            leftCollarLinerGeo,
+            isDamaged ? shellTintMat : innerLinerMat
+          );
+          leftCollarLiner.position.x = leftCollar.position.x;
+          modGroup.add(leftCollarLiner);
+        }
+        if (isCutaway && rightCollarLen > 0.12) {
+          const rightCollarGeo = new THREE.CylinderGeometry(radius, radius, rightCollarLen, 52, 1, true);
+          rightCollarGeo.rotateZ(Math.PI / 2);
+          const rightCollar = new THREE.Mesh(
+            rightCollarGeo,
+            isDamaged ? shellTintMat : hullOuterMat
+          );
+          rightCollar.position.x = mod.length / 2 - rightCollarLen / 2;
+          rightCollar.castShadow = true;
+          rightCollar.receiveShadow = true;
+          rightCollar.userData = { moduleId: mod.id };
+          modGroup.add(rightCollar);
+
+          const rightCollarLinerGeo = new THREE.CylinderGeometry(linerR, linerR, rightCollarLen, 48, 1, true);
+          rightCollarLinerGeo.rotateZ(Math.PI / 2);
+          const rightCollarLiner = new THREE.Mesh(
+            rightCollarLinerGeo,
+            isDamaged ? shellTintMat : innerLinerMat
+          );
+          rightCollarLiner.position.x = rightCollar.position.x;
+          modGroup.add(rightCollarLiner);
+        }
 
         const cylGeo = new THREE.CylinderGeometry(
           radius,
           radius,
-          mod.length,
-          44,
+          cutLen,
+          52,
           1,
           isCutaway,
-          isCutaway ? Math.PI * 0.5 : 0,
-          isCutaway ? Math.PI * 1.18 : Math.PI * 2
+          isCutaway ? thetaStart : 0,
+          isCutaway ? thetaLength : Math.PI * 2
         );
         cylGeo.rotateZ(Math.PI / 2);
         const cylMesh = new THREE.Mesh(cylGeo, isCutaway ? shellTintMat : hullOuterMat);
+        cylMesh.position.x = cutMidX;
         cylMesh.castShadow = true;
         cylMesh.receiveShadow = true;
         cylMesh.userData = { moduleId: mod.id };
         modGroup.add(cylMesh);
 
-        // Quilted white interior acoustic liner for realism
+        // Quilted interior acoustic liner + thick machined steel cutaway perimeter frame
         if (isCutaway) {
           const linerGeo = new THREE.CylinderGeometry(
-            radius - 0.09,
-            radius - 0.09,
-            mod.length - 0.1,
-            40,
+            linerR,
+            linerR,
+            cutLen,
+            48,
             1,
             true,
-            Math.PI * 0.52,
-            Math.PI * 1.14
+            thetaStart + 0.012,
+            thetaLength - 0.024
           );
           linerGeo.rotateZ(Math.PI / 2);
           const linerMesh = new THREE.Mesh(
             linerGeo,
             isDamaged ? shellTintMat : innerLinerMat
           );
+          linerMesh.position.x = cutMidX;
           modGroup.add(linerMesh);
+
+          // Upper & lower longitudinal machined steel cutaway edge rim bars sealing the wall thickness
+          for (const edgeTheta of [thetaStart, thetaBottom]) {
+            const rimR = radius - 0.048;
+            const edgeRim = new THREE.Mesh(
+              new THREE.BoxGeometry(cutLen + 0.04, 0.065, 0.125),
+              titaniumTrimMat
+            );
+            edgeRim.position.set(cutMidX, rimR * Math.sin(edgeTheta), rimR * Math.cos(edgeTheta));
+            edgeRim.rotation.x = -edgeTheta;
+            modGroup.add(edgeRim);
+          }
+
+          // Vertical curved cutaway jamb faces closing wall cavity at left & right of cutaway opening
+          const jambMat = new THREE.MeshPhysicalMaterial({
+            color: 0x9aa9bc,
+            roughness: 0.25,
+            metalness: 0.9,
+            side: THREE.DoubleSide,
+          });
+          for (const jambX of [cutStartX, cutEndX]) {
+            const jambFaceGeo = new THREE.RingGeometry(linerR, radius + 0.008, 48, 1, thetaStart, thetaLength);
+            jambFaceGeo.rotateY(-Math.PI / 2);
+            const jambFace = new THREE.Mesh(jambFaceGeo, jambMat);
+            jambFace.position.x = jambX;
+            modGroup.add(jambFace);
+
+            const jambArchGeo = new THREE.TorusGeometry(radius + 0.018, 0.046, 12, 48);
+            jambArchGeo.rotateY(Math.PI / 2);
+            const jambArch = new THREE.Mesh(jambArchGeo, titaniumTrimMat);
+            jambArch.position.x = jambX;
+            modGroup.add(jambArch);
+          }
         }
 
-        // Structural frame rings + bulkhead ribs + dorsal spine truss
-        const ringCount = Math.max(3, Math.floor(mod.length / 1.8));
+        // Exterior structural hull frame rings + interior machined steel arch ribs
+        const ringCount = Math.max(5, Math.floor(mod.length / 1.75));
         for (let r = 0; r <= ringCount; r++) {
           const rx = -mod.length / 2 + (r / ringCount) * mod.length;
-          const ringGeo = new THREE.TorusGeometry(
-            radius + 0.055,
-            0.08,
-            10,
-            44,
-            isCutaway ? Math.PI * 1.24 : Math.PI * 2
+          const inCutBay = isCutaway && rx > cutStartX + 0.18 && rx < cutEndX - 0.18;
+          const isEndRing = r === 0 || r === ringCount;
+          const outerRingGeo = new THREE.TorusGeometry(
+            radius + 0.028,
+            isEndRing ? 0.066 : 0.04,
+            12,
+            48,
+            inCutBay ? thetaLength : Math.PI * 2
           );
-          ringGeo.rotateY(Math.PI / 2);
-          if (isCutaway) ringGeo.rotateX(Math.PI * 0.38);
-          const ring = new THREE.Mesh(
-            ringGeo,
-            r === 0 || r === ringCount ? kaptonGoldMat : ringMat
+          outerRingGeo.rotateY(-Math.PI / 2);
+          if (inCutBay) outerRingGeo.rotateX(-thetaStart);
+          const outerRing = new THREE.Mesh(
+            outerRingGeo,
+            isEndRing ? titaniumTrimMat : ringMat
           );
-          ring.position.x = rx;
-          modGroup.add(ring);
+          outerRing.position.x = rx;
+          modGroup.add(outerRing);
+
+          if (inCutBay) {
+            const innerArchGeo = new THREE.TorusGeometry(
+              radius - 0.085,
+              0.046,
+              10,
+              44,
+              thetaLength - 0.02
+            );
+            innerArchGeo.rotateY(-Math.PI / 2);
+            innerArchGeo.rotateX(-(thetaStart + 0.01));
+            const innerArch = new THREE.Mesh(innerArchGeo, titaniumTrimMat);
+            innerArch.position.x = rx;
+            modGroup.add(innerArch);
+          }
         }
 
-        // Dorsal equipment spine + overhead LED illumination strip
+        // Flush brushed dorsal equipment spine + warm interior overhead ceiling light diffuser
         const spine = new THREE.Mesh(
-          new THREE.BoxGeometry(mod.length - 0.3, 0.22, 0.56),
-          titaniumTrimMat
+          new THREE.BoxGeometry(mod.length - 0.24, 0.1, 0.4),
+          ringMat
         );
-        spine.position.set(0, radius + 0.06, -0.15);
+        spine.position.set(0, radius + 0.025, -0.14);
         modGroup.add(spine);
 
         if (isCutaway) {
           const ceilingLed = new THREE.Mesh(
-            new THREE.BoxGeometry(mod.length - 0.5, 0.05, 0.16),
+            new THREE.BoxGeometry(cutLen - 0.36, 0.04, 0.15),
             ledStripMat
           );
-          ceilingLed.position.set(0, radius * 0.85, -radius * 0.15);
+          ceilingLed.position.set(cutMidX, radius * 0.87, -radius * 0.14);
           modGroup.add(ceilingLed);
         }
 
-        // Exterior fuselage viewports along dorsal shoulder
-        for (let wx = -mod.length * 0.32; wx <= mod.length * 0.32; wx += mod.length * 0.32) {
-          const winFrame = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.22, 0.22, 0.12, 16),
+        // Deep concave recessed circular pressure bulkheads + gold anodized trim bands (left & right ends)
+        const recessedBayMat = new THREE.MeshPhysicalMaterial({
+          color: 0xbac6d6,
+          roughness: 0.25,
+          metalness: 0.92,
+          anisotropy: 0.6,
+          side: THREE.DoubleSide,
+          envMapIntensity: 1.3,
+        });
+        const copperPipeMat = new THREE.MeshPhysicalMaterial({
+          color: 0xa44a32,
+          roughness: 0.3,
+          metalness: 0.88,
+        });
+
+        for (const side of [-1, 1]) {
+          const endX = side * (mod.length / 2);
+
+          // Sculpted LatheGeometry concave recessed circular docking bay & outer steel flange
+          const bayPts = [
+            new THREE.Vector2(radius, -0.04),
+            new THREE.Vector2(radius * 1.028, -0.02),
+            new THREE.Vector2(radius * 1.028, 0.11),
+            new THREE.Vector2(radius * 0.9, 0.13),
+            new THREE.Vector2(radius * 0.85, -0.26),
+            new THREE.Vector2(radius * 0.62, -0.29),
+            new THREE.Vector2(radius * 0.56, -0.34),
+            new THREE.Vector2(0.0, -0.34),
+          ];
+          const bayMesh = new THREE.Mesh(new THREE.LatheGeometry(bayPts, 48), recessedBayMat);
+          bayMesh.rotation.z = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+          bayMesh.position.x = endX;
+          bayMesh.castShadow = true;
+          bayMesh.receiveShadow = true;
+          modGroup.add(bayMesh);
+
+          // Iconic gold anodized end-collar ring wrapping outer end flange
+          const goldBand = new THREE.Mesh(
+            new THREE.TorusGeometry(radius * 1.015, 0.052, 12, 48),
+            brassAnodizedMat
+          );
+          goldBand.rotation.y = Math.PI / 2;
+          goldBand.position.x = endX + side * 0.08;
+          modGroup.add(goldBand);
+
+          // Recessed circular docking hatch bezel + dark pressure plate inside concave bay
+          const hatchBezel = new THREE.Mesh(
+            new THREE.TorusGeometry(radius * 0.56, 0.046, 12, 36),
+            titaniumTrimMat
+          );
+          hatchBezel.rotation.y = Math.PI / 2;
+          hatchBezel.position.x = endX - side * 0.28;
+          modGroup.add(hatchBezel);
+
+          const hatchPlate = new THREE.Mesh(
+            new THREE.CylinderGeometry(radius * 0.54, radius * 0.54, 0.06, 32),
             ringMat
           );
-          winFrame.rotation.x = Math.PI / 3;
-          winFrame.position.set(wx, radius * 0.82, -radius * 0.56);
-          modGroup.add(winFrame);
-          const winGlass = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.16, 0.16, 0.14, 16),
-            ledStripMat
+          hatchPlate.rotation.z = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+          hatchPlate.position.x = endX - side * 0.31;
+          modGroup.add(hatchPlate);
+
+          const innerGoldSeal = new THREE.Mesh(
+            new THREE.TorusGeometry(radius * 0.36, 0.03, 10, 28),
+            brassAnodizedMat
           );
-          winGlass.rotation.x = Math.PI / 3;
-          winGlass.position.set(wx, radius * 0.82, -radius * 0.56);
-          modGroup.add(winGlass);
+          innerGoldSeal.rotation.y = Math.PI / 2;
+          innerGoldSeal.position.x = endX - side * 0.27;
+          modGroup.add(innerGoldSeal);
+
+          // Radial hatch locking spokes inside recessed bay
+          for (let sp = 0; sp < 4; sp++) {
+            const spoke = new THREE.Mesh(
+              new THREE.BoxGeometry(0.04, 0.042, radius * 1.06),
+              titaniumTrimMat
+            );
+            spoke.position.x = endX - side * 0.26;
+            spoke.rotation.x = (sp / 4) * Math.PI;
+            modGroup.add(spoke);
+          }
+
+          // Interior bulkhead cap closing inward view of the bay from inside cutaway/walk mode
+          const innerCap = new THREE.Mesh(
+            new THREE.CircleGeometry(radius * 0.89, 40),
+            ringMat
+          );
+          innerCap.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+          innerCap.position.x = endX - side * 0.36;
+          modGroup.add(innerCap);
         }
 
-        // End pressure bulkheads, alignment petals, & docking adapter collar
-        for (const side of [-1, 1]) {
-          const cap = new THREE.Mesh(
-            new THREE.CylinderGeometry(radius * 0.96, radius * 0.62, 0.5, 36),
-            hullOuterMat
-          );
-          cap.rotation.z = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-          cap.position.x = side * (mod.length / 2 + 0.24);
-          modGroup.add(cap);
+        // Secondary module left utility manifold piping + pressurized bottles (matching reference)
+        if (isCutaway && modIdx > 0 && leftCollarLen > 0.75) {
+          const pipeBaseX = cutStartX - 0.18;
+          const pipeDeckY = envBox.deckOffsetFromCenterY;
+          for (const [bz, bh, br] of [
+            [0.24, 0.92, 0.13],
+            [-0.22, 0.78, 0.11],
+          ]) {
+            const bottle = new THREE.Mesh(
+              new THREE.CylinderGeometry(br, br, bh, 14),
+              titaniumTrimMat
+            );
+            bottle.position.set(pipeBaseX, pipeDeckY + bh / 2 + 0.02, bz);
+            modGroup.add(bottle);
 
-          const collar = new THREE.Mesh(
-            new THREE.CylinderGeometry(radius * 0.55, radius * 0.55, 0.3, 28),
-            kaptonGoldMat
+            const cap = new THREE.Mesh(
+              new THREE.CylinderGeometry(br * 1.06, br * 1.06, 0.07, 14),
+              copperPipeMat
+            );
+            cap.position.set(pipeBaseX, pipeDeckY + bh + 0.02, bz);
+            modGroup.add(cap);
+          }
+          const manifoldTube = new THREE.Mesh(
+            new THREE.TorusGeometry(0.45, 0.036, 8, 20, Math.PI * 0.55),
+            copperPipeMat
           );
-          collar.rotation.z = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-          collar.position.x = side * (mod.length / 2 + 0.56);
-          modGroup.add(collar);
-
-          const dockingRing = new THREE.Mesh(
-            new THREE.TorusGeometry(radius * 0.53, 0.055, 10, 28),
-            ringMat
-          );
-          dockingRing.rotation.y = Math.PI / 2;
-          dockingRing.position.x = side * (mod.length / 2 + 0.72);
-          modGroup.add(dockingRing);
+          manifoldTube.position.set(pipeBaseX + 0.38, pipeDeckY + 0.45, 0.48);
+          manifoldTube.rotation.z = Math.PI * 0.95;
+          modGroup.add(manifoldTube);
         }
       } else if (mod.shape === 'spherical') {
         const radius = Math.min(mod.length, mod.width, mod.height) / 2;
@@ -1530,11 +1765,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         Math.max(1, Math.round(envBox.halfWidth * 0.8))
       );
       const deck = new THREE.Mesh(
-        new THREE.BoxGeometry(envBox.halfLength * 2 - 0.06, 0.14, envBox.halfWidth * 2 - 0.06),
-        new THREE.MeshStandardMaterial({
+        new THREE.BoxGeometry(envBox.halfLength * 2 - 0.04, 0.14, envBox.halfWidth * 2 - 0.04),
+        new THREE.MeshPhysicalMaterial({
           map: textures.floorTex,
-          roughness: 0.48,
-          metalness: 0.32,
+          roughness: 0.36,
+          metalness: 0.72,
+          anisotropy: 0.4,
         })
       );
       deck.position.y = envBox.deckOffsetFromCenterY - 0.07;
@@ -1586,31 +1822,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       } else if (modIdx === 0) {
         buildOrbitalSatelliteHardware(modGroup, mod.length, mod.height, textures);
       } else {
-        // Secondary module dorsal telemetry mast & broadband repeater panel
-        const subTruss = new THREE.Mesh(
-          new THREE.BoxGeometry(mod.length * 0.52, 0.2, 0.28),
+        // Secondary module sleek low-profile dorsal spine rail (clean metallic silhouette)
+        const subSpine = new THREE.Mesh(
+          new THREE.BoxGeometry(mod.length * 0.68, 0.08, 0.26),
           titaniumTrimMat
         );
-        subTruss.position.set(0, mod.height * 0.5 + 0.26, -0.5);
-        modGroup.add(subTruss);
-        const auxComms = new THREE.Mesh(
-          new THREE.BoxGeometry(0.75, 0.08, 0.56),
-          new THREE.MeshStandardMaterial({
-            map: textures.phasedArrayTex,
-            roughness: 0.24,
-            metalness: 0.72,
-          })
-        );
-        auxComms.position.set(0.6, mod.height * 0.5 + 0.65, -0.5);
-        auxComms.rotation.x = -0.35;
-        modGroup.add(auxComms);
-        const auxBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.4, 8), ringMat);
-        auxBoom.position.set(0.6, mod.height * 0.5 + 0.42, -0.5);
-        modGroup.add(auxBoom);
+        subSpine.position.set(0, mod.height * 0.5 + 0.06, -0.18);
+        modGroup.add(subSpine);
       }
 
       // Interior Zones (Detailed 5-12 part dioramas)
-      const modZones = design.zones.filter((z) => z.moduleId === mod.id);
       for (const zone of modZones) {
         const hasCrit = criticalZoneIds.has(zone.id);
         const hasWarn = warningZoneIds.has(zone.id);
@@ -1633,29 +1854,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         modGroup.add(zGroup);
       }
 
-      // Hatches
+      // Hatches (clean clickable bulkhead targets without glowing neon green/blue wall slabs)
       const modHatches = design.hatches.filter((h) => h.moduleId === mod.id);
       for (const hatch of modHatches) {
         const isBlocked = blockedHatchSet.has(hatch.id);
-        const isLightMode = theme === 'light';
-        const hatchColor = isBlocked
-          ? isLightMode
-            ? 0xdc2626
-            : 0xdc6262
-          : hatch.kind === 'external_exit'
-          ? isLightMode
-            ? 0x10b981
-            : 0x36b58a
-          : isLightMode
-          ? 0x4a90e2
-          : 0x6b9fe8;
-        const hatchMat = new THREE.MeshStandardMaterial({
-          color: hatchColor,
-          emissive: hatchColor,
-          emissiveIntensity: isBlocked ? 0.9 : 0.4,
-          roughness: 0.35,
-          metalness: 0.65,
-        });
+        const hatchMat = isBlocked
+          ? new THREE.MeshStandardMaterial({
+              color: 0xdc6262,
+              emissive: 0xdc6262,
+              emissiveIntensity: 0.75,
+              roughness: 0.35,
+              metalness: 0.65,
+            })
+          : new THREE.MeshBasicMaterial({ visible: false });
 
         const frame = new THREE.Mesh(
           hatch.wall === 'east' || hatch.wall === 'west'
@@ -1701,13 +1912,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       habitatRoot.add(modGroup);
     });
 
-    // Connecting Tunnels placed strictly in the exterior gap between module bulkheads
+    // Connecting Tunnels seating cleanly into recessed module docking bays
     const getOuterExtentAlongDir = (mod: ModuleSpec, u: THREE.Vector3) => {
       if (mod.shape === 'spherical') {
         return Math.min(mod.length, mod.width, mod.height) / 2;
       }
       if (Math.abs(u.x) >= Math.abs(u.z)) {
-        return mod.shape === 'cylindrical' ? mod.length / 2 + 0.42 : mod.length / 2;
+        return mod.shape === 'cylindrical' ? mod.length / 2 - 0.24 : mod.length / 2;
       }
       return mod.width / 2;
     };
@@ -1730,51 +1941,77 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const startPt = pA.clone().addScaledVector(u, extA);
       const endPt = pB.clone().addScaledVector(u, -extB);
       const clearGap = dist - extA - extB;
-      const tunnelLen = Math.max(0.26, clearGap + 0.12);
+      const tunnelLen = Math.max(0.26, clearGap + 0.08);
+      const visibleCollarSpan = Math.max(0.42, clearGap - 0.72);
 
-      const tunnelMat = new THREE.MeshStandardMaterial({
+      const isConnFault = conn.status === 'failed' || conn.status === 'blocked';
+      const isConnClosed = conn.status === 'closed';
+      const tunnelMat = new THREE.MeshPhysicalMaterial({
         map: textures.hullTex,
-        color:
-          conn.status === 'failed' || conn.status === 'blocked'
-            ? 0xdc6262
-            : conn.status === 'closed'
-            ? 0xd9a441
-            : 0x94a3b8,
-        roughness: 0.32,
-        metalness: 0.8,
-        transparent: view3DStyle !== 'exterior',
-        opacity: view3DStyle !== 'exterior' ? 0.65 : 1.0,
+        normalMap: textures.hullNormalTex,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        color: isConnFault ? 0xdc6262 : isConnClosed ? 0xd9a441 : 0xffffff,
+        roughness: 0.34,
+        metalness: 0.88,
+        anisotropy: 0.55,
       });
 
       const tunnelGroup = new THREE.Group();
       tunnelGroup.position.copy(startPt).lerp(endPt, 0.5);
       tunnelGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), u);
 
-      const tunnelRadius = 0.88;
+      const tunnelRadius = 0.94;
       const tunnel = new THREE.Mesh(
         new THREE.CylinderGeometry(
           tunnelRadius,
           tunnelRadius,
           tunnelLen,
-          28,
+          36,
           1,
-          view3DStyle !== 'exterior'
+          false
         ),
         tunnelMat
       );
       tunnelGroup.add(tunnel);
 
-      // Corrugated bellows rings & gold docking cuffs confined strictly between bulkheads
-      const ringSteps = Math.max(2, Math.round(tunnelLen / 0.42));
-      for (let r = 0; r <= ringSteps; r++) {
-        const yOff = -tunnelLen * 0.42 + (r / ringSteps) * tunnelLen * 0.84;
+      // Central metallic corrugated adapter sleeve + twin gold docking flange collars & clamp lugs
+      const bellowsSteps = Math.max(4, Math.round(visibleCollarSpan / 0.26));
+      for (let r = 0; r <= bellowsSteps; r++) {
+        const yOff = -visibleCollarSpan * 0.5 + (r / bellowsSteps) * visibleCollarSpan;
+        const isCollar = r === 0 || r === bellowsSteps;
         const rib = new THREE.Mesh(
-          new THREE.TorusGeometry(tunnelRadius + 0.04, 0.042, 8, 28),
-          r === 0 || r === ringSteps ? kaptonGoldMat : ringMat
+          new THREE.TorusGeometry(
+            tunnelRadius + (isCollar ? 0.1 : 0.045),
+            isCollar ? 0.068 : 0.036,
+            10,
+            36
+          ),
+          isCollar ? brassAnodizedMat : ringMat
         );
         rib.rotation.x = Math.PI / 2;
         rib.position.y = yOff;
         tunnelGroup.add(rib);
+      }
+
+      const centerBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(tunnelRadius + 0.065, tunnelRadius + 0.065, Math.min(0.28, visibleCollarSpan * 0.28), 32),
+        kaptonGoldMat
+      );
+      tunnelGroup.add(centerBand);
+
+      for (let c = 0; c < 6; c++) {
+        const ang = (c / 6) * Math.PI * 2;
+        const latch = new THREE.Mesh(
+          new THREE.BoxGeometry(0.085, visibleCollarSpan * 0.92, 0.1),
+          titaniumTrimMat
+        );
+        latch.position.set(
+          Math.cos(ang) * (tunnelRadius + 0.07),
+          0,
+          Math.sin(ang) * (tunnelRadius + 0.07)
+        );
+        latch.rotation.y = -ang;
+        tunnelGroup.add(latch);
       }
 
       habitatRoot.add(tunnelGroup);
@@ -1894,12 +2131,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                 type="button"
                 onClick={() => onSelectZone(lbl.zoneId)}
                 style={{ left: lbl.x, top: lbl.y }}
-                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded-[7px] border px-2 py-0.5 text-left transition-colors ${
+                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded-[7px] border px-2.5 py-0.5 text-left transition-colors ${
                   selectedZoneId === lbl.zoneId
-                    ? 'border-hf-primary bg-hf-panel text-hf-text'
+                    ? 'border-hf-primary bg-white text-slate-900 ring-1 ring-hf-primary'
                     : lbl.status === 'crit' || lbl.status === 'warn'
-                    ? 'border-hf-danger bg-hf-panel text-hf-danger'
-                    : 'border-hf-border bg-hf-panel/95 text-hf-muted hover:text-hf-text'
+                    ? 'border-red-400 bg-white/95 text-red-700'
+                    : 'border-white/90 bg-white/95 text-slate-900 hover:bg-white'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-xs font-semibold leading-tight whitespace-nowrap">

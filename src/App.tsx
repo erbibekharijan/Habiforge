@@ -71,7 +71,7 @@ export default function App() {
       setRoute('/app');
       setLaunching(false);
       setIrisClosed(false);
-    }, 680);
+    }, 200);
 
     timersRef.current.push(switchTimer);
   };
@@ -87,7 +87,7 @@ export default function App() {
       window.history.pushState({}, '', '/');
       setRoute('/');
       setIrisClosed(false);
-    }, 540);
+    }, 240);
 
     timersRef.current.push(switchTimer);
   };
