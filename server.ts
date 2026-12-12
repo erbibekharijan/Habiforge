@@ -150,6 +150,16 @@ function normalizeAnalysis(
   };
 }
 
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
+
+function resolveGroqModel(): string {
+  const configured = process.env.GROQ_MODEL?.trim();
+  if (!configured || configured === 'llama-3.3-70b-versatile') {
+    return DEFAULT_GROQ_MODEL;
+  }
+  return configured;
+}
+
 async function callGroqRaw(
   prompt: string,
   systemContent: string,
@@ -160,18 +170,22 @@ async function callGroqRaw(
   if (!apiKey) {
     throw new Error('GROQ_API_KEY is not configured');
   }
-  const model = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+  const model = resolveGroqModel();
+  const isGptOss = model.includes('gpt-oss');
 
   const requestGroq = async (useJsonFormat: boolean) => {
     const payload: Record<string, unknown> = {
       model,
       temperature,
-      max_tokens: maxTokens,
+      max_tokens: isGptOss ? Math.max(maxTokens, 1024) : maxTokens,
       messages: [
         { role: 'system', content: systemContent },
         { role: 'user', content: prompt },
       ],
     };
+    if (isGptOss) {
+      payload.reasoning_effort = 'low';
+    }
     if (useJsonFormat) {
       payload.response_format = { type: 'json_object' };
     }
@@ -297,7 +311,7 @@ async function startServer() {
   app.get('/api/ai-status', (_req: Request, res: Response) => {
     res.json({
       hasGroq: Boolean(process.env.GROQ_API_KEY?.trim()),
-      groqModel: process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile',
+      groqModel: resolveGroqModel(),
       hasGemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
   });

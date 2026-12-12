@@ -1342,8 +1342,8 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
                 <RightPanel />
               </div>
 
-              {/* Bottom Module/Zone Tray */}
-              <ZoneTray />
+              {/* Bottom Module/Zone Tray (Edit mode only) */}
+              {activeTab === 'edit' && <ZoneTray />}
             </>
           )}
         </main>
