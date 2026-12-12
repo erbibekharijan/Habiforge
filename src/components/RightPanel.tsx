@@ -172,13 +172,22 @@ export const RightPanel: React.FC = () => {
                     <div
                       className={`mt-0.5 font-mono font-semibold tabular-nums ${
                         report.floorAreaM2 + 0.01 < report.minRequiredAreaM2 ||
-                        report.usableVolumeM3 + 0.05 < report.minRequiredVolumeM3
+                        report.usableVolumeM3 + 0.05 < report.minRequiredVolumeM3 ||
+                        Boolean(report.dimensionNote)
                           ? 'text-hf-danger'
                           : 'text-hf-text'
                       }`}
                     >
-                      {report.minRequiredAreaM2} m² · {report.minRequiredVolumeM3} m³
+                      {report.minRequiredAreaM2} m² area · {report.minRequiredVolumeM3} m³ vol
                     </div>
+                    {report.minRequiredLengthM !== undefined &&
+                      report.minRequiredWidthM !== undefined &&
+                      report.minRequiredHeightM !== undefined && (
+                        <div className="mt-0.5 font-mono text-[11px] text-hf-subtle tabular-nums">
+                          Min L×W×H: {report.minRequiredLengthM}×{report.minRequiredWidthM}×
+                          {report.minRequiredHeightM} m
+                        </div>
+                      )}
                   </div>
                 </div>
 
@@ -199,6 +208,11 @@ export const RightPanel: React.FC = () => {
 
                 <div className="px-3.5 py-2.5 space-y-1.5">
                   <p className="text-sm text-hf-muted leading-snug">{report.notes}</p>
+                  {report.dimensionNote && (
+                    <p className="text-sm font-medium text-hf-danger leading-snug">
+                      {report.dimensionNote}
+                    </p>
+                  )}
                   {effectiveScore.overlappingZoneIds.includes(selectedZone.id) && (
                     <p className="text-sm font-medium text-hf-danger">
                       Overlaps another room — drag to separate.
@@ -255,8 +269,19 @@ export const RightPanel: React.FC = () => {
                         length: Math.max(cat.minLength, Number(e.target.value) || cat.minLength),
                       })
                     }
-                    className="w-full rounded-[7px] border border-hf-border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none"
+                    className={`w-full rounded-[7px] border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none ${
+                      report?.minRequiredLengthM !== undefined &&
+                      Math.max(selectedZone.length, selectedZone.width) + 0.03 <
+                        report.minRequiredLengthM
+                        ? 'border-hf-danger'
+                        : 'border-hf-border'
+                    }`}
                   />
+                  {report?.minRequiredLengthM !== undefined && (
+                    <span className="mt-0.5 block font-mono text-[10px] text-hf-subtle">
+                      min ≥ {report.minRequiredLengthM} m
+                    </span>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-hf-subtle">Width (m)</label>
@@ -271,8 +296,19 @@ export const RightPanel: React.FC = () => {
                         width: Math.max(cat.minWidth, Number(e.target.value) || cat.minWidth),
                       })
                     }
-                    className="w-full rounded-[7px] border border-hf-border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none"
+                    className={`w-full rounded-[7px] border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none ${
+                      report?.minRequiredWidthM !== undefined &&
+                      Math.min(selectedZone.length, selectedZone.width) + 0.03 <
+                        report.minRequiredWidthM
+                        ? 'border-hf-danger'
+                        : 'border-hf-border'
+                    }`}
                   />
+                  {report?.minRequiredWidthM !== undefined && (
+                    <span className="mt-0.5 block font-mono text-[10px] text-hf-subtle">
+                      min ≥ {report.minRequiredWidthM} m
+                    </span>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-hf-subtle">Height (m)</label>
@@ -287,8 +323,18 @@ export const RightPanel: React.FC = () => {
                         height: Math.max(1.6, Number(e.target.value) || 2.2),
                       })
                     }
-                    className="w-full rounded-[7px] border border-hf-border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none"
+                    className={`w-full rounded-[7px] border bg-hf-workspace px-2.5 py-2 font-mono text-sm text-hf-text focus:border-hf-primary focus:outline-none ${
+                      report?.minRequiredHeightM !== undefined &&
+                      selectedZone.height + 0.03 < report.minRequiredHeightM
+                        ? 'border-hf-danger'
+                        : 'border-hf-border'
+                    }`}
                   />
+                  {report?.minRequiredHeightM !== undefined && (
+                    <span className="mt-0.5 block font-mono text-[10px] text-hf-subtle">
+                      min ≥ {report.minRequiredHeightM} m
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -829,11 +875,35 @@ export const RightPanel: React.FC = () => {
                   </button>
                 </div>
                 {r && (
-                  <div className="flex items-center justify-between text-sm text-hf-muted">
-                    <span>
-                      {r.floorAreaM2} m² · {r.usableVolumeM3} m³ (min {r.minRequiredVolumeM3} m³)
-                    </span>
-                    <span className="font-mono font-semibold text-hf-success">{r.capacityLabel}</span>
+                  <div className="space-y-1 text-sm text-hf-muted">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        Now: {r.floorAreaM2} m² · {r.usableVolumeM3} m³
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          r.status === 'fail'
+                            ? 'text-hf-danger'
+                            : r.status === 'caution'
+                            ? 'text-hf-warning'
+                            : 'text-hf-success'
+                        }`}
+                      >
+                        {r.capacityLabel}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs text-hf-subtle">
+                      Min: {r.minRequiredAreaM2} m² area · {r.minRequiredVolumeM3} m³ vol
+                      {r.minRequiredLengthM !== undefined &&
+                        r.minRequiredWidthM !== undefined &&
+                        r.minRequiredHeightM !== undefined &&
+                        ` · ≥ ${r.minRequiredLengthM}×${r.minRequiredWidthM}×${r.minRequiredHeightM} m`}
+                    </div>
+                    {r.dimensionNote && (
+                      <div className="text-xs font-medium text-hf-danger leading-snug">
+                        {r.dimensionNote}
+                      </div>
+                    )}
                   </div>
                 )}
                 <button

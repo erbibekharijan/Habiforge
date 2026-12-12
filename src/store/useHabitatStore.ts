@@ -245,18 +245,24 @@ function loadInitialSnapshots(defaultDesign: HabitatDesign): SavedSnapshot[] {
   });
   const modB = distributedDemo.modules[1];
   if (modB) {
+    modB.length = 15.2;
+    modB.x = modB.length / 2 + 1.0 + (distributedDemo.modules[0].length - 12.6) * 0;
+    const spot = findValidPlacementInModule(distributedDemo, modB.id, 2.4, 1.85, 2.4) ?? {
+      x: 5.1,
+      z: -1.45,
+    };
     distributedDemo.zones.push({
       id: 'zone-sleep-backup-demo',
       moduleId: modB.id,
       type: 'sleep',
       name: 'Contingency Sleep Pods',
-      x: 2.2,
+      x: spot.x,
       y: 0,
-      z: 0,
-      length: 2.2,
-      width: 2.0,
+      z: spot.z,
+      length: 2.4,
+      width: 1.85,
       height: 2.4,
-      rotationDeg: 90,
+      rotationDeg: 0,
       berthConfig: {
         berthLength: 2.0,
         berthWidth: 0.9,

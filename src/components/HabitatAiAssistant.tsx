@@ -31,7 +31,6 @@ interface ChatMessage {
   naturalLanguageMetrics?: string;
   recommendations?: string[];
   execution?: ExecutionSummary;
-  modelLabel?: string;
   isFallback?: boolean;
 }
 
@@ -185,14 +184,46 @@ export const HabitatAiAssistant: React.FC = () => {
           );
 
           let execution: ExecutionSummary | undefined;
+          let finalReply = payload.reply;
           if (payload.actions.length > 0) {
             execution = executeAssistantActions(payload.actions);
-            if (execution.changedDesign) {
-              showToast(
-                `Assistant updated habitat (${execution.beforeScore}% → ${execution.afterScore}%)`,
-                'success'
-              );
+          }
+
+          // Safety net: if AI returned empty actions OR no-op actions while user asked for an edit (or AI reply claimed an edit)
+          const replyClaimsEdit =
+            /\b(?:resizing|updating|fixing|moving|adding|removing|deleting|rotating|swapping|optimizing|expanding|resized|updated|fixed|moved|added|removed)\b/i.test(
+              payload.reply
+            );
+          const promptIsEdit =
+            /\b(?:fix|resize|move|shift|reposition|add|create|delete|remove|rotate|swap|optimize|maximize|boost|expand|shrink|widen|lengthen|set|change|rename|rebuild|isolate|repair|open|close|attach|detach)\b/i.test(
+              trimmed
+            );
+
+          if ((!execution || !execution.changedDesign) && (promptIsEdit || replyClaimsEdit)) {
+            const latestStore = useHabitatStore.getState();
+            const safetyFallback = parseLocalFallbackActions(
+              trimmed,
+              latestStore.design,
+              latestStore.score
+            );
+            if (safetyFallback.actions.length > 0) {
+              const fbExec = executeAssistantActions(safetyFallback.actions);
+              if (fbExec.changedDesign || fbExec.executedDescriptions.length > 0) {
+                execution = fbExec;
+                if (!payload.reply.trim()) {
+                  finalReply = safetyFallback.reply;
+                }
+              }
+            } else if (replyClaimsEdit && payload.actions.length === 0) {
+              finalReply = `${payload.reply} (No valid CAD modification action could be applied — please specify the target room or module.)`;
             }
+          }
+
+          if (execution?.changedDesign) {
+            showToast(
+              `Assistant updated habitat (${execution.beforeScore}% → ${execution.afterScore}%)`,
+              'success'
+            );
           }
 
           setMessages((prev) => [
@@ -200,7 +231,7 @@ export const HabitatAiAssistant: React.FC = () => {
             {
               id: `ast-${Date.now().toString(36)}`,
               role: 'assistant',
-              content: payload.reply,
+              content: finalReply,
               naturalLanguageMetrics: payload.naturalLanguageMetrics || undefined,
               recommendations:
                 payload.recommendations.length > 0 ? payload.recommendations : undefined,
@@ -208,7 +239,6 @@ export const HabitatAiAssistant: React.FC = () => {
                 execution && (execution.executedDescriptions.length > 0 || execution.changedDesign)
                   ? execution
                   : undefined,
-              modelLabel: payload.model,
             },
           ]);
           return;
@@ -250,7 +280,6 @@ export const HabitatAiAssistant: React.FC = () => {
                 ? execution
                 : undefined,
             isFallback: true,
-            modelLabel: 'Built-in Habitat Engine',
           },
         ]);
       } catch {
@@ -290,7 +319,6 @@ export const HabitatAiAssistant: React.FC = () => {
                 ? execution
                 : undefined,
             isFallback: true,
-            modelLabel: 'Local Engine',
           },
         ]);
       } finally {
@@ -630,12 +658,6 @@ export const HabitatAiAssistant: React.FC = () => {
                             </button>
                           )}
                         </div>
-                      </div>
-                    )}
-
-                    {msg.modelLabel && (
-                      <div className="text-[10px] text-hf-subtle text-right">
-                        {msg.modelLabel}
                       </div>
                     )}
                   </div>

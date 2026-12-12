@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -20,7 +20,7 @@ import {
 import { AiLoadingBar } from '@/src/components/AiLoadingBar';
 import { Viewport2D } from '@/src/components/Viewport2D';
 import { Viewport3D } from '@/src/components/Viewport3D';
-import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
+import { CORE_ZONE_TYPES, ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import { runAnalysisPossibilitySweep } from '@/src/engine/monteCarloPhysics';
 import {
   AnalysisAiAssessment,
@@ -28,7 +28,7 @@ import {
   setCachedAnalysisAi,
 } from '@/src/store/aiResultCache';
 import { getDesignFeatureFingerprint, useHabitatStore, View3DStyle } from '@/src/store/useHabitatStore';
-import { CategoryAssessment, ScoreCategoryKey } from '@/src/types/habitat';
+import { CategoryAssessment, HabitatDesign, ScoreCategoryKey, ScoreSummary } from '@/src/types/habitat';
 
 function ScoreRadialGauge({
   score,
@@ -88,10 +88,10 @@ function ScoreRadialGauge({
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="font-display text-4xl font-bold tracking-tight text-hf-text tabular-nums">
+        <span className="font-display text-4xl font-semibold tracking-tight text-hf-text tabular-nums">
           {clamped}%
         </span>
-        <span className={`mt-1 text-base font-semibold ${textTone}`}>{status}</span>
+        <span className={`mt-1 text-base font-medium ${textTone}`}>{status}</span>
       </div>
     </div>
   );
@@ -133,7 +133,7 @@ function MiniProgressRing({
           strokeDashoffset={offset}
         />
       </svg>
-      <span className="absolute font-display text-base font-bold text-hf-text tabular-nums">
+      <span className="absolute font-display text-sm font-medium text-hf-text tabular-nums">
         {clamped}%
       </span>
     </div>
@@ -161,6 +161,222 @@ const RADAR_CAT_LABELS: Record<ScoreCategoryKey, string> = {
   resilienceRedundancy: 'Backup',
   environmentPreparedness: 'Safety',
 };
+
+interface CategoryBreakdownPoint {
+  title: string;
+  detail: string;
+  severity: 'critical' | 'major' | 'moderate' | 'info';
+}
+
+function buildCategoryBreakdownPoints(
+  cat: CategoryAssessment,
+  design: HabitatDesign,
+  score: ScoreSummary
+): CategoryBreakdownPoint[] {
+  const points: CategoryBreakdownPoint[] = [];
+  const catIssues = score.issues.filter((i) => i.category === cat.key);
+  const activeModules = design.modules.filter((m) => !m.damaged && !m.isolated);
+  const activeModuleIds = new Set(activeModules.map((m) => m.id));
+  const activeZones = design.zones.filter((z) => activeModuleIds.has(z.moduleId));
+  const activeZoneTypes = new Set(activeZones.map((z) => z.type));
+  const corePresentCount = CORE_ZONE_TYPES.filter((zt) => activeZoneTypes.has(zt)).length;
+
+  for (const iss of catIssues) {
+    const metricsPart =
+      iss.measuredValue && iss.expectedValue
+        ? `${iss.measuredValue} (need ${iss.expectedValue})`
+        : iss.explanation;
+    points.push({
+      title: iss.title,
+      detail: `${metricsPart}${iss.recommendedAction ? ` — ${iss.recommendedAction}` : ''}`,
+      severity:
+        iss.severity === 'critical'
+          ? 'critical'
+          : iss.severity === 'major'
+          ? 'major'
+          : 'moderate',
+    });
+  }
+
+  if (activeModules.length > 0 && activeZones.length === 0) {
+    points.push({
+      title: 'No rooms placed yet',
+      detail: 'Modules are empty shells; place core functional rooms to score this area.',
+      severity: 'critical',
+    });
+    return points;
+  }
+
+  if (cat.key === 'resilienceRedundancy') {
+    if (design.modules.length <= 1) {
+      points.push({
+        title: 'Single-module hull cap (max 72%)',
+        detail:
+          'All critical compartments share one hull. Add a second connected module with backup rooms to lift this cap.',
+        severity: 'major',
+      });
+    } else if (design.modules.some((m) => m.damaged || m.isolated)) {
+      points.push({
+        title: 'Module offline / isolated',
+        detail: `${activeModules.length}/${design.modules.length} modules remain active, reducing structural redundancy.`,
+        severity: 'critical',
+      });
+    }
+
+    const criticalSystems: { label: string; presentInMods: number }[] = [
+      {
+        label: 'Sleep Quarters',
+        presentInMods: activeModules.filter((m) =>
+          activeZones.some((z) => z.moduleId === m.id && z.type === 'sleep')
+        ).length,
+      },
+      {
+        label: 'Life Support (ECLSS)',
+        presentInMods: activeModules.filter((m) =>
+          activeZones.some(
+            (z) =>
+              z.moduleId === m.id &&
+              z.type === 'life_support' &&
+              (z.supportedCrewRating === undefined || z.supportedCrewRating > 0)
+          )
+        ).length,
+      },
+      {
+        label: 'Power Bus',
+        presentInMods: activeModules.filter((m) =>
+          activeZones.some(
+            (z) =>
+              z.moduleId === m.id &&
+              z.type === 'power' &&
+              (z.powerOutputKw === undefined || z.powerOutputKw > 0)
+          )
+        ).length,
+      },
+      {
+        label: 'Medical Bay',
+        presentInMods: activeModules.filter((m) =>
+          activeZones.some((z) => z.moduleId === m.id && z.type === 'medical')
+        ).length,
+      },
+      {
+        label: 'Food / Galley',
+        presentInMods: activeModules.filter((m) =>
+          activeZones.some((z) => z.moduleId === m.id && z.type === 'food')
+        ).length,
+      },
+      {
+        label: 'External Exit',
+        presentInMods: activeModules.filter((m) =>
+          design.hatches.some(
+            (h) =>
+              h.moduleId === m.id &&
+              h.kind === 'external_exit' &&
+              h.status === 'open' &&
+              !score.blockedHatchIds.includes(h.id)
+          )
+        ).length,
+      },
+    ];
+
+    for (const sys of criticalSystems) {
+      if (sys.presentInMods === 0) {
+        points.push({
+          title: `Missing ${sys.label}`,
+          detail: `No active ${sys.label.toLowerCase()} exists in any module, reducing backup resilience.`,
+          severity: 'major',
+        });
+      } else if (design.modules.length > 1 && sys.presentInMods === 1) {
+        const alreadyListed = catIssues.some((i) =>
+          i.title.toLowerCase().includes(sys.label.split(' ')[0].toLowerCase())
+        );
+        if (!alreadyListed) {
+          points.push({
+            title: `No backup ${sys.label}`,
+            detail: `Only present in 1 module — duplicate it in another module to prevent single-point loss.`,
+            severity: 'moderate',
+          });
+        }
+      }
+    }
+  } else if (cat.key === 'spaceVolume' && cat.score < 100) {
+    if (score.nhvPerCrewM3 < score.requiredNhvPerCrewM3 * 1.15 && catIssues.length === 0) {
+      points.push({
+        title: 'Tight net habitable volume margin',
+        detail: `${score.nhvPerCrewM3} m³/crew vs ${score.requiredNhvPerCrewM3} m³ target (expand module dimensions for comfortable margin).`,
+        severity: 'moderate',
+      });
+    }
+    if (corePresentCount < 4) {
+      points.push({
+        title: `Partial room outfitting (${corePresentCount}/7 core rooms)`,
+        detail: 'Space readiness scales down until at least 4 core functional room types are placed.',
+        severity: 'moderate',
+      });
+    }
+  } else if (cat.key === 'crewCapacity' && cat.score < 100) {
+    const missingCore = CORE_ZONE_TYPES.filter((zt) => !activeZoneTypes.has(zt));
+    if (missingCore.length > 0 && !catIssues.some((i) => i.title.toLowerCase().includes('missing'))) {
+      points.push({
+        title: `Missing core room types (${missingCore.length})`,
+        detail: `Add ${missingCore.map((zt) => ZONE_CATALOG[zt].shortLabel).join(', ')} to complete crew support.`,
+        severity: 'moderate',
+      });
+    }
+  } else if (cat.key === 'lifeSupportSystems' && cat.score < 100) {
+    if (!activeZoneTypes.has('life_support')) {
+      points.push({
+        title: 'No Life Support (ECLSS) room',
+        detail: 'Add a Life Support zone so atmospheric scrubbing and O₂ capacity reach full score.',
+        severity: 'major',
+      });
+    }
+    if (!activeZoneTypes.has('power')) {
+      points.push({
+        title: 'No Power Bus room',
+        detail: 'Add a Power & Thermal zone to supply continuous electrical bus capacity.',
+        severity: 'major',
+      });
+    }
+    if (cat.missingInputs.length > 0) {
+      points.push({
+        title: 'Default reserve estimates in use',
+        detail: `Missing custom values for ${cat.missingInputs.join(', ')}.`,
+        severity: 'info',
+      });
+    }
+  } else if (cat.key === 'environmentPreparedness' && cat.score < 100) {
+    if (design.activeHazards?.radiationStormActive && catIssues.length === 0) {
+      points.push({
+        title: 'Active Solar Radiation Storm (-6%)',
+        detail: 'Emergency radiation storm condition deducts a small readiness margin even with shelter active.',
+        severity: 'info',
+      });
+    }
+  }
+
+  if (
+    (cat.key === 'adjacencyNoise' || cat.key === 'geometryCollision' || cat.key === 'egressRoutes') &&
+    cat.score < 100 &&
+    points.length === 0 &&
+    corePresentCount < 4
+  ) {
+    points.push({
+      title: `Partial outfitting (${corePresentCount}/7 core rooms)`,
+      detail: 'Score scales proportionally until at least 4 core room types are placed in the layout.',
+      severity: 'info',
+    });
+  }
+
+  if (points.length === 0 && cat.score < 100 && cat.evidence.length > 0) {
+    points.push({
+      title: 'Score breakdown',
+      detail: cat.evidence.join(' · '),
+      severity: 'info',
+    });
+  }
+
+  return points;
+}
 
 function CategoryRadarChart({
   categories,
@@ -275,7 +491,7 @@ function CategoryRadarChart({
               fill={labelFill}
               fontSize="13"
               fontFamily="Plus Jakarta Sans, sans-serif"
-              fontWeight="600"
+              fontWeight="500"
             >
               {RADAR_CAT_LABELS[cat.key] ?? cat.label}
             </text>
@@ -287,7 +503,7 @@ function CategoryRadarChart({
               fill={dotColor}
               fontSize="12.5"
               fontFamily="Outfit, sans-serif"
-              fontWeight="700"
+              fontWeight="600"
             >
               {cat.score}%
             </text>
@@ -323,12 +539,22 @@ export const AnalysisView: React.FC = () => {
   const [showPreviewLabels, setShowPreviewLabels] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<ScoreCategoryKey | null>(null);
+  const [hoveredCategoryKey, setHoveredCategoryKey] = useState<ScoreCategoryKey | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
   const [fixFilter, setFixFilter] = useState<'all' | 'critical' | 'auto'>('all');
   const [openTips, setOpenTips] = useState<Record<string, boolean>>({});
   const [aiAnalysis, setAiAnalysis] = useState<AnalysisAiAssessment | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const aiSeqRef = useRef(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const categoryCardRefs = useRef<Partial<Record<ScoreCategoryKey, HTMLDivElement | null>>>({});
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
 
   const d = activeSimulation ? activeSimulation.postEventDesign : design;
   const s = activeSimulation ? activeSimulation.postEventScore : score;
@@ -526,12 +752,112 @@ export const AnalysisView: React.FC = () => {
     }
   };
 
+  const hoveredCategory = useMemo(
+    () => (hoveredCategoryKey ? s.categories.find((c) => c.key === hoveredCategoryKey) ?? null : null),
+    [hoveredCategoryKey, s.categories]
+  );
+
+  const hoveredBreakdownPoints = useMemo(
+    () => (hoveredCategory ? buildCategoryBreakdownPoints(hoveredCategory, d, s) : []),
+    [hoveredCategory, d, s]
+  );
+
+  const updateTooltipPosition = useCallback(() => {
+    if (!hoveredCategoryKey) {
+      setTooltipPos(null);
+      return;
+    }
+    const cardEl = categoryCardRefs.current[hoveredCategoryKey];
+    const tipEl = tooltipRef.current;
+    if (!cardEl || !tipEl) return;
+
+    const frameRect = scrollContainerRef.current?.getBoundingClientRect();
+    const safeTop = Math.max(10, (frameRect?.top ?? 0) + 10);
+    const safeBottom = Math.min(
+      window.innerHeight - 10,
+      (frameRect?.bottom ?? window.innerHeight) - 10
+    );
+    const safeLeft = Math.max(12, (frameRect?.left ?? 0) + 12);
+    const safeRight = Math.min(
+      window.innerWidth - 12,
+      (frameRect?.right ?? window.innerWidth) - 12
+    );
+
+    const frameWidth = Math.max(280, safeRight - safeLeft);
+    const frameHeight = Math.max(180, safeBottom - safeTop);
+    const usesTwoColumns =
+      hoveredBreakdownPoints.length > 1 ||
+      (hoveredBreakdownPoints.length === 0 && (hoveredCategory?.evidence.length ?? 0) > 1);
+    const width = Math.min(usesTwoColumns ? 760 : 460, frameWidth);
+
+    const cardRect = cardEl.getBoundingClientRect();
+    if (cardRect.bottom < safeTop - 40 || cardRect.top > safeBottom + 40) {
+      setHoveredCategoryKey(null);
+      setTooltipPos(null);
+      return;
+    }
+
+    tipEl.style.width = `${width}px`;
+    const measuredHeight = Math.min(tipEl.scrollHeight || 220, frameHeight);
+    const gap = 10;
+    const spaceBelow = safeBottom - (cardRect.bottom + gap);
+    const spaceAbove = cardRect.top - gap - safeTop;
+
+    let top: number;
+    if (spaceBelow >= measuredHeight) {
+      top = cardRect.bottom + gap;
+    } else if (spaceAbove >= measuredHeight) {
+      top = cardRect.top - gap - measuredHeight;
+    } else {
+      const preferredTop =
+        spaceBelow >= spaceAbove
+          ? cardRect.bottom + gap
+          : cardRect.top - gap - measuredHeight;
+      top = Math.max(safeTop, Math.min(safeBottom - measuredHeight, preferredTop));
+    }
+
+    const left = Math.max(safeLeft, Math.min(safeRight - width, cardRect.left));
+
+    setTooltipPos((prev) =>
+      prev &&
+      Math.abs(prev.top - top) < 1 &&
+      Math.abs(prev.left - left) < 1 &&
+      Math.abs(prev.width - width) < 1 &&
+      Math.abs(prev.maxHeight - frameHeight) < 1
+        ? prev
+        : { top, left, width, maxHeight: frameHeight }
+    );
+  }, [hoveredCategoryKey, hoveredBreakdownPoints.length, hoveredCategory]);
+
+  useLayoutEffect(() => {
+    if (!hoveredCategoryKey) {
+      setTooltipPos(null);
+      return;
+    }
+    updateTooltipPosition();
+  }, [hoveredCategoryKey, hoveredBreakdownPoints, updateTooltipPosition]);
+
+  useEffect(() => {
+    if (!hoveredCategoryKey) return;
+    const scrollEl = scrollContainerRef.current;
+    const onViewportChange = () => updateTooltipPosition();
+    scrollEl?.addEventListener('scroll', onViewportChange, { passive: true });
+    window.addEventListener('resize', onViewportChange, { passive: true });
+    return () => {
+      scrollEl?.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('resize', onViewportChange);
+    };
+  }, [hoveredCategoryKey, updateTooltipPosition]);
+
   return (
-    <div className="flex h-full flex-col gap-8 overflow-y-auto rounded-[10px] border border-hf-border bg-hf-panel p-6 sm:p-8 lg:p-10 text-base text-hf-text">
+    <div
+      ref={scrollContainerRef}
+      className="flex h-full flex-col gap-8 overflow-y-auto rounded-[10px] border border-hf-border bg-hf-panel p-6 sm:p-8 lg:p-10 text-base text-hf-text"
+    >
       {/* 1. Clean Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hf-border pb-6">
         <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-hf-text">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-hf-text">
             Habitat Analysis
           </h1>
           <p className="mt-1.5 text-lg text-hf-muted">
@@ -562,7 +888,7 @@ export const AnalysisView: React.FC = () => {
       <section aria-label="Overall summary" className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <div className="xl:col-span-5 flex flex-col justify-between rounded-[10px] border border-hf-border bg-hf-workspace p-6">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl font-medium text-hf-text">
               Overall Readiness
             </h2>
             <p className="mt-1 text-base text-hf-muted">
@@ -578,7 +904,7 @@ export const AnalysisView: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between text-base text-hf-muted">
                   <span>Daily Comfort</span>
-                  <span className="font-display text-lg font-bold text-hf-text tabular-nums">
+                  <span className="font-display text-lg font-medium text-hf-text tabular-nums">
                     {s.normalOpsScore}%
                   </span>
                 </div>
@@ -593,7 +919,7 @@ export const AnalysisView: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between text-base text-hf-muted">
                   <span>Emergency Backup</span>
-                  <span className="font-display text-lg font-bold text-hf-info tabular-nums">
+                  <span className="font-display text-lg font-medium text-hf-info tabular-nums">
                     {s.emergencyResilienceScore}%
                   </span>
                 </div>
@@ -609,9 +935,9 @@ export const AnalysisView: React.FC = () => {
 
           <div className="grid grid-cols-3 gap-4 border-t border-hf-border pt-5">
             <div>
-              <div className="text-sm font-medium text-hf-muted">Space / Crew</div>
+              <div className="text-sm font-normal text-hf-muted">Space / Crew</div>
               <div
-                className={`mt-1 font-display text-2xl font-bold tabular-nums ${
+                className={`mt-1 font-display text-2xl font-semibold tabular-nums ${
                   s.nhvPerCrewM3 >= s.requiredNhvPerCrewM3 ? 'text-hf-text' : 'text-hf-danger'
                 }`}
               >
@@ -619,9 +945,9 @@ export const AnalysisView: React.FC = () => {
               </div>
             </div>
             <div>
-              <div className="text-sm font-medium text-hf-muted">Sleep Beds</div>
+              <div className="text-sm font-normal text-hf-muted">Sleep Beds</div>
               <div
-                className={`mt-1 font-display text-2xl font-bold tabular-nums ${
+                className={`mt-1 font-display text-2xl font-semibold tabular-nums ${
                   s.sleepAvailable >= s.sleepRequired ? 'text-hf-success' : 'text-hf-danger'
                 }`}
               >
@@ -629,9 +955,9 @@ export const AnalysisView: React.FC = () => {
               </div>
             </div>
             <div>
-              <div className="text-sm font-medium text-hf-muted">Clear Exits</div>
+              <div className="text-sm font-normal text-hf-muted">Clear Exits</div>
               <div
-                className={`mt-1 font-display text-2xl font-bold tabular-nums ${
+                className={`mt-1 font-display text-2xl font-semibold tabular-nums ${
                   reachableCount === s.routeResults.length && s.blockedHatchIds.length === 0
                     ? 'text-hf-success'
                     : 'text-hf-danger'
@@ -645,7 +971,7 @@ export const AnalysisView: React.FC = () => {
 
         <div className="xl:col-span-4 flex flex-col justify-between rounded-[10px] border border-hf-border bg-hf-workspace p-6">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl font-medium text-hf-text">
               Balance Graph
             </h2>
             <p className="mt-1 text-base text-hf-muted">
@@ -659,7 +985,7 @@ export const AnalysisView: React.FC = () => {
 
         <div className="xl:col-span-3 flex flex-col justify-between rounded-[10px] border border-hf-border bg-hf-workspace p-6">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl font-medium text-hf-text">
               Crew Capacity
             </h2>
             <p className="mt-1 text-base text-hf-muted">
@@ -671,7 +997,7 @@ export const AnalysisView: React.FC = () => {
             <div>
               <div className="flex items-center justify-between text-base">
                 <span className="text-hf-muted">Space Target</span>
-                <span className="font-display font-bold text-hf-text tabular-nums">
+                <span className="font-display font-medium text-hf-text tabular-nums">
                   {s.nhvPerCrewM3} / {s.requiredNhvPerCrewM3} m³
                 </span>
               </div>
@@ -688,32 +1014,32 @@ export const AnalysisView: React.FC = () => {
             <div className="space-y-3 border-t border-hf-border pt-4 text-lg">
               <div className="flex items-center justify-between">
                 <span className="text-hf-muted">Workstations</span>
-                <span className="font-display font-bold text-hf-text tabular-nums">
+                <span className="font-display font-medium text-hf-text tabular-nums">
                   {s.workAvailable} / {s.workRequired}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-hf-muted">Hygiene</span>
-                <span className="font-display font-bold text-hf-text tabular-nums">
+                <span className="font-display font-medium text-hf-text tabular-nums">
                   {s.hygieneAvailable} / {s.hygieneRequired}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-hf-muted">Exercise</span>
-                <span className="font-display font-bold text-hf-text tabular-nums">
+                <span className="font-display font-medium text-hf-text tabular-nums">
                   {s.exerciseAvailable} / {s.exerciseRequired}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-hf-muted">Medical Bay</span>
-                <span className="font-display font-bold text-hf-text tabular-nums">
+                <span className="font-display font-medium text-hf-text tabular-nums">
                   {s.medicalAvailable} / {s.medicalRequired}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="border-t border-hf-border pt-3.5 text-base font-medium text-hf-muted">
+          <div className="border-t border-hf-border pt-3.5 text-base font-normal text-hf-muted">
             {s.blockedHatchIds.length > 0
               ? `${s.blockedHatchIds.length} doorway blocked`
               : 'All exterior exits clear'}
@@ -735,7 +1061,7 @@ export const AnalysisView: React.FC = () => {
           <>
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2.5 text-base font-bold text-hf-primary">
+                <div className="flex flex-wrap items-center gap-2.5 text-base font-medium text-hf-primary">
                   <Sparkles className="h-5 w-5" />
                   <span>AI &amp; {physicsSweep.trialsEvaluated.toLocaleString()}-Trial Physics Check</span>
                   <span className="text-hf-subtle" aria-hidden="true">·</span>
@@ -751,7 +1077,7 @@ export const AnalysisView: React.FC = () => {
                     {activeAiAnalysis?.commercialGrade ?? physicsSweep.commercialReadiness}
                   </span>
                 </div>
-                <h2 className="font-display text-2xl sm:text-3xl font-bold text-hf-text">
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-hf-text">
                   Commercial Viability &amp; Physical Margin
                 </h2>
                 <p className="text-lg text-hf-muted max-w-3xl leading-relaxed">
@@ -765,7 +1091,7 @@ export const AnalysisView: React.FC = () => {
                 type="button"
                 disabled={aiLoading}
                 onClick={() => runAnalysisAi(undefined, true)}
-                className="no-print inline-flex h-11 items-center gap-2 rounded-[7px] border border-hf-primary/60 bg-hf-panel px-5 text-base font-semibold text-hf-primary hover:bg-hf-primary hover:text-hf-on-accent disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                className="no-print inline-flex h-11 items-center gap-2 rounded-[7px] border border-hf-primary/60 bg-hf-panel px-5 text-base font-medium text-hf-primary hover:bg-hf-primary hover:text-hf-on-accent disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
               >
                 <RefreshCw className="h-5 w-5" />
                 <span>Re-Run AI Check</span>
@@ -775,9 +1101,9 @@ export const AnalysisView: React.FC = () => {
             {/* 4 Clean Physics Metrics */}
             <div className="grid grid-cols-2 gap-5 border-t border-hf-border pt-5 sm:grid-cols-4">
               <div>
-                <div className="text-base font-semibold text-hf-muted">2,500-Run Pass Rate</div>
+                <div className="text-base font-normal text-hf-muted">2,500-Run Pass Rate</div>
                 <div
-                  className={`mt-1.5 font-mono text-3xl font-extrabold tabular-nums ${
+                  className={`mt-1.5 font-mono text-3xl font-semibold tabular-nums ${
                     physicsSweep.passRatePct >= 80
                       ? 'text-hf-success'
                       : physicsSweep.passRatePct >= 55
@@ -789,23 +1115,23 @@ export const AnalysisView: React.FC = () => {
                 </div>
               </div>
               <div>
-                <div className="text-base font-semibold text-hf-muted">Heat Cooling Margin</div>
-                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                <div className="text-base font-normal text-hf-muted">Heat Cooling Margin</div>
+                <div className="mt-1.5 font-mono text-3xl font-semibold text-hf-text tabular-nums">
                   {physicsSweep.thermalMarginPct}%
-                  <span className="ml-1.5 text-base font-semibold text-hf-muted">
+                  <span className="ml-1.5 text-base font-normal text-hf-muted">
                     ({physicsSweep.equilibriumTempC}°C)
                   </span>
                 </div>
               </div>
               <div>
-                <div className="text-base font-semibold text-hf-muted">Air Buffer (No Scrubber)</div>
-                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                <div className="text-base font-normal text-hf-muted">Air Buffer (No Scrubber)</div>
+                <div className="mt-1.5 font-mono text-3xl font-semibold text-hf-text tabular-nums">
                   {physicsSweep.co2BufferHours} hrs
                 </div>
               </div>
               <div>
-                <div className="text-base font-semibold text-hf-muted">Small Leak Window</div>
-                <div className="mt-1.5 font-mono text-3xl font-extrabold text-hf-text tabular-nums">
+                <div className="text-base font-normal text-hf-muted">Small Leak Window</div>
+                <div className="mt-1.5 font-mono text-3xl font-semibold text-hf-text tabular-nums">
                   {physicsSweep.pressureHoldMinutes} min
                 </div>
               </div>
@@ -814,7 +1140,7 @@ export const AnalysisView: React.FC = () => {
             {/* Priority Fixes vs Keep As-Is */}
             <div className="grid grid-cols-1 gap-6 border-t border-hf-border pt-5 lg:grid-cols-2">
               <div>
-                <h3 className="text-xl font-bold text-hf-danger">What to Fix First (Highest Impact)</h3>
+                <h3 className="text-xl font-medium text-hf-danger">What to Fix First (Highest Impact)</h3>
                 <ul className="mt-3 space-y-3">
                   {(activeAiAnalysis && activeAiAnalysis.priorityFixes.length > 0
                     ? activeAiAnalysis.priorityFixes
@@ -825,14 +1151,14 @@ export const AnalysisView: React.FC = () => {
                       }))
                   ).map((fix, idx) => (
                     <li key={idx} className="text-lg leading-relaxed">
-                      <span className="font-bold text-hf-text">{fix.title}</span>
+                      <span className="font-medium text-hf-text">{fix.title}</span>
                       <span className="text-hf-muted"> — {fix.why} </span>
-                      <span className="font-semibold text-hf-success">({fix.impact})</span>
+                      <span className="font-medium text-hf-success">({fix.impact})</span>
                     </li>
                   ))}
                   {(!activeAiAnalysis || activeAiAnalysis.priorityFixes.length === 0) &&
                     physicsSweep.topRiskDrivers.length === 0 && (
-                      <li className="text-lg font-medium text-hf-success">
+                      <li className="text-lg font-normal text-hf-success">
                         All major physical limits held steady across 2,500 runs.
                       </li>
                     )}
@@ -840,14 +1166,14 @@ export const AnalysisView: React.FC = () => {
               </div>
 
               <div>
-                <h3 className="text-xl font-bold text-hf-success">Working Well — Do Not Change</h3>
+                <h3 className="text-xl font-medium text-hf-success">Working Well — Do Not Change</h3>
                 <ul className="mt-3 space-y-2.5">
                   {(activeAiAnalysis?.keepAsIs ?? [
                     `Hull geometry supports ${physicsSweep.co2BufferHours}h passive CO₂ safety buffer.`,
                     `Thermal rejection holds ${physicsSweep.thermalMarginPct}% margin at ${physicsSweep.equilibriumTempC}°C.`,
                   ]).map((item, idx) => (
                     <li key={idx} className="flex items-start gap-2.5 text-lg text-hf-text/95 leading-relaxed">
-                      <span className="text-hf-success font-bold shrink-0" aria-hidden="true">–</span>
+                      <span className="text-hf-success font-medium shrink-0" aria-hidden="true">–</span>
                       <span>{item}</span>
                     </li>
                   ))}
@@ -867,7 +1193,7 @@ export const AnalysisView: React.FC = () => {
       <section aria-label="Habitat preview" className="overflow-hidden rounded-[10px] border border-hf-border bg-hf-main">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hf-border bg-hf-workspace px-5 py-4">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl font-medium text-hf-text">
               {previewMode === '3d' ? '3D Habitat Preview' : '2D Floorplan'}
             </h2>
             <p className="text-base text-hf-muted">
@@ -882,7 +1208,7 @@ export const AnalysisView: React.FC = () => {
               onClick={() => setPreviewMode('3d')}
               className={`flex items-center gap-1.5 rounded-[7px] px-4 py-2 font-medium whitespace-nowrap transition-colors ${
                 previewMode === '3d'
-                  ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                  ? 'bg-hf-primary text-hf-on-accent'
                   : 'border border-hf-border bg-hf-elevated text-hf-muted hover:text-hf-text'
               }`}
             >
@@ -893,7 +1219,7 @@ export const AnalysisView: React.FC = () => {
               onClick={() => setPreviewMode('2d')}
               className={`flex items-center gap-1.5 rounded-[7px] px-4 py-2 font-medium whitespace-nowrap transition-colors ${
                 previewMode === '2d'
-                  ? 'bg-hf-primary text-hf-on-accent font-semibold'
+                  ? 'bg-hf-primary text-hf-on-accent'
                   : 'border border-hf-border bg-hf-elevated text-hf-muted hover:text-hf-text'
               }`}
             >
@@ -988,11 +1314,11 @@ export const AnalysisView: React.FC = () => {
       <section aria-label="Category scores">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-hf-text">
+            <h2 className="font-display text-2xl font-medium text-hf-text">
               Category Scores
             </h2>
             <p className="mt-1 text-base text-hf-muted">
-              Click any area to filter matching fixes below.
+              Hover any area to see point-by-point score reasons, or click to filter fixes below.
             </p>
           </div>
           {selectedCategoryKey && (
@@ -1018,58 +1344,192 @@ export const AnalysisView: React.FC = () => {
                 : { text: 'text-hf-warning', label: 'Caution', bar: 'bg-hf-warning' };
 
             return (
-              <button
+              <div
                 key={cat.key}
-                type="button"
-                onClick={() =>
-                  setSelectedCategoryKey((prev) => (prev === cat.key ? null : cat.key))
+                ref={(el) => {
+                  categoryCardRefs.current[cat.key] = el;
+                }}
+                onMouseEnter={() => setHoveredCategoryKey(cat.key)}
+                onMouseLeave={() =>
+                  setHoveredCategoryKey((prev) => (prev === cat.key ? null : prev))
                 }
-                className={`text-left rounded-[10px] border p-5 transition-all duration-150 hover:-translate-y-0.5 ${
-                  isSelected
-                    ? 'border-hf-primary bg-hf-elevated'
-                    : 'border-hf-border bg-hf-workspace hover:border-hf-primary/70'
-                }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-xl font-semibold text-hf-text">
-                    {FRIENDLY_CAT_NAMES[cat.key] ?? cat.label}
-                  </span>
-                  {cat.status === 'pass' ? (
-                    <CheckCircle2 className="h-5 w-5 text-hf-success shrink-0" />
-                  ) : cat.status === 'fail' ? (
-                    <ShieldAlert className="h-5 w-5 text-hf-danger shrink-0" />
-                  ) : (
-                    <AlertTriangle className="h-5 w-5 text-hf-warning shrink-0" />
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onFocus={() => setHoveredCategoryKey(cat.key)}
+                  onBlur={() =>
+                    setHoveredCategoryKey((prev) => (prev === cat.key ? null : prev))
+                  }
+                  onClick={() =>
+                    setSelectedCategoryKey((prev) => (prev === cat.key ? null : cat.key))
+                  }
+                  className={`w-full text-left rounded-[10px] border p-5 transition-all duration-150 hover:-translate-y-0.5 ${
+                    isSelected
+                      ? 'border-hf-primary bg-hf-elevated'
+                      : 'border-hf-border bg-hf-workspace hover:border-hf-primary/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-xl font-medium text-hf-text">
+                      {FRIENDLY_CAT_NAMES[cat.key] ?? cat.label}
+                    </span>
+                    {cat.status === 'pass' ? (
+                      <CheckCircle2 className="h-5 w-5 text-hf-success shrink-0" />
+                    ) : cat.status === 'fail' ? (
+                      <ShieldAlert className="h-5 w-5 text-hf-danger shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-5 w-5 text-hf-warning shrink-0" />
+                    )}
+                  </div>
 
-                <div className="mt-3 flex items-baseline justify-between">
-                  <span className="font-display text-3xl font-bold text-hf-text tabular-nums">
-                    {cat.score}%
-                  </span>
-                  <span className={`text-base font-semibold ${catTone.text}`}>
-                    {catIssuesCount > 0
-                      ? `${catIssuesCount} fix${catIssuesCount === 1 ? '' : 'es'}`
-                      : catTone.label}
-                  </span>
-                </div>
+                  <div className="mt-3 flex items-baseline justify-between">
+                    <span className="font-display text-3xl font-semibold text-hf-text tabular-nums">
+                      {cat.score}%
+                    </span>
+                    <span className={`text-base font-medium ${catTone.text}`}>
+                      {catIssuesCount > 0
+                        ? `${catIssuesCount} fix${catIssuesCount === 1 ? '' : 'es'}`
+                        : catTone.label}
+                    </span>
+                  </div>
 
-                <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-hf-elevated">
-                  <div
-                    className={`h-full rounded-full ${catTone.bar}`}
-                    style={{ width: `${cat.score}%` }}
-                  />
-                </div>
-              </button>
+                  <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-hf-elevated">
+                    <div
+                      className={`h-full rounded-full ${catTone.bar}`}
+                      style={{ width: `${cat.score}%` }}
+                    />
+                  </div>
+                </button>
+              </div>
             );
           })}
         </div>
+
+        {hoveredCategory && (
+          <div
+            ref={tooltipRef}
+            role="tooltip"
+            style={
+              tooltipPos
+                ? {
+                    position: 'fixed',
+                    top: tooltipPos.top,
+                    left: tooltipPos.left,
+                    width: tooltipPos.width,
+                    maxHeight: tooltipPos.maxHeight,
+                  }
+                : {
+                    position: 'fixed',
+                    top: -9999,
+                    left: -9999,
+                    width: 'min(760px, calc(100vw - 24px))',
+                    visibility: 'hidden',
+                  }
+            }
+            className="pointer-events-none z-50 overflow-y-auto rounded-[10px] border border-hf-primary/50 bg-hf-panel p-4 shadow-2xl"
+          >
+            {(() => {
+              const hoveredIssuesCount = s.issues.filter(
+                (i) => i.category === hoveredCategory.key
+              ).length;
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-3 border-b border-hf-border pb-2.5">
+                    <div className="min-w-0">
+                      <div className="font-display text-base font-medium text-hf-text">
+                        {FRIENDLY_CAT_NAMES[hoveredCategory.key] ?? hoveredCategory.label}
+                      </div>
+                      <div className="text-xs text-hf-muted">
+                        Weight: {hoveredCategory.weight}% of total score ·{' '}
+                        {hoveredCategory.checksPassed} passed, {hoveredCategory.checksFailed} failed
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-2.5 py-0.5 font-mono text-sm font-medium tabular-nums ${
+                        hoveredCategory.status === 'pass'
+                          ? 'bg-hf-success/15 text-hf-success'
+                          : hoveredCategory.status === 'fail'
+                          ? 'bg-hf-danger/15 text-hf-danger'
+                          : 'bg-hf-warning/15 text-hf-warning'
+                      }`}
+                    >
+                      {hoveredCategory.score}%
+                    </span>
+                  </div>
+
+                  {hoveredBreakdownPoints.length > 0 ? (
+                    <div className="mt-2.5 space-y-2">
+                      <div className="text-xs font-medium text-hf-muted">
+                        {hoveredCategory.score < 100
+                          ? 'What is reducing this score:'
+                          : 'Details:'}
+                      </div>
+                      <ul
+                        className={`grid grid-cols-1 gap-x-5 gap-y-2 ${
+                          hoveredBreakdownPoints.length > 1 ? 'md:grid-cols-2' : ''
+                        }`}
+                      >
+                        {hoveredBreakdownPoints.slice(0, 8).map((pt, pIdx) => (
+                          <li key={pIdx} className="flex items-start gap-2 text-xs leading-snug">
+                            <span
+                              className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                                pt.severity === 'critical'
+                                  ? 'bg-hf-danger'
+                                  : pt.severity === 'major'
+                                  ? 'bg-hf-warning'
+                                  : pt.severity === 'moderate'
+                                  ? 'bg-hf-primary'
+                                  : 'bg-hf-muted'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium text-hf-text">{pt.title}</div>
+                              <div className="text-hf-muted">{pt.detail}</div>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                      {hoveredBreakdownPoints.length > 8 && (
+                        <div className="text-xs text-hf-subtle">
+                          +{hoveredBreakdownPoints.length - 8} more issue(s) — click card to filter all below.
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-2.5 space-y-1.5">
+                      <div className="text-xs font-medium text-hf-success">
+                        All checks in this area passed with no deductions.
+                      </div>
+                      {hoveredCategory.evidence.length > 0 && (
+                        <ul className="grid grid-cols-1 gap-x-5 gap-y-1 md:grid-cols-2">
+                          {hoveredCategory.evidence.map((ev, eIdx) => (
+                            <li key={eIdx} className="flex items-start gap-2 text-xs text-hf-muted">
+                              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-hf-success" />
+                              <span>{ev}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {hoveredIssuesCount > 0 && (
+                    <div className="mt-2.5 border-t border-hf-border/70 pt-2 text-[11px] text-hf-primary">
+                      Click card to filter {hoveredIssuesCount} matching fix
+                      {hoveredIssuesCount === 1 ? '' : 'es'} below
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        )}
       </section>
 
       {/* 5. Room Sizes — Large, Clear, Interactive Cards */}
       <section aria-label="Room sizing">
         <div className="mb-4">
-          <h2 className="font-display text-2xl font-semibold text-hf-text">
+          <h2 className="font-display text-2xl font-medium text-hf-text">
             Room Sizes
           </h2>
           <p className="mt-1 text-base text-hf-muted">
@@ -1086,7 +1546,8 @@ export const AnalysisView: React.FC = () => {
             {s.zoneReports.map((rep) => {
               const undersized =
                 rep.floorAreaM2 + 0.01 < rep.minRequiredAreaM2 ||
-                rep.usableVolumeM3 + 0.05 < rep.minRequiredVolumeM3;
+                rep.usableVolumeM3 + 0.05 < rep.minRequiredVolumeM3 ||
+                Boolean(rep.dimensionNote);
               const pct =
                 rep.minRequiredVolumeM3 > 0
                   ? Math.min(100, Math.round((rep.usableVolumeM3 / rep.minRequiredVolumeM3) * 100))
@@ -1119,10 +1580,10 @@ export const AnalysisView: React.FC = () => {
                         style={{ backgroundColor: cat?.color ?? (isLight ? '#2B82D9' : '#6B9FE8') }}
                       />
                       <div className="min-w-0">
-                        <div className="truncate font-display text-2xl font-bold text-hf-text">
+                        <div className="truncate font-display text-2xl font-medium text-hf-text">
                           {rep.name}
                         </div>
-                        <div className="mt-1 text-lg font-medium text-hf-muted">
+                        <div className="mt-1 text-lg font-normal text-hf-muted">
                           {rep.capacityLabel}
                         </div>
                       </div>
@@ -1132,24 +1593,37 @@ export const AnalysisView: React.FC = () => {
 
                   <div className="mt-5 grid grid-cols-2 gap-4 border-t border-hf-border pt-4">
                     <div>
-                      <div className="text-base font-medium text-hf-muted">Current Size</div>
-                      <div className="mt-1 font-display text-xl font-bold text-hf-text tabular-nums">
+                      <div className="text-base font-normal text-hf-muted">Current Size</div>
+                      <div className="mt-1 font-display text-xl font-medium text-hf-text tabular-nums">
                         {rep.floorAreaM2} m² · {rep.usableVolumeM3} m³
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-base font-medium text-hf-muted">Target Min</div>
+                      <div className="text-base font-normal text-hf-muted">Target Min</div>
                       <div
-                        className={`mt-1 font-display text-xl font-bold tabular-nums ${
+                        className={`mt-1 font-display text-xl font-medium tabular-nums ${
                           undersized ? 'text-hf-danger' : 'text-hf-muted'
                         }`}
                       >
-                        {rep.minRequiredAreaM2} m² · {rep.minRequiredVolumeM3} m³
+                        {rep.minRequiredAreaM2} m² area · {rep.minRequiredVolumeM3} m³ vol
                       </div>
+                      {rep.minRequiredLengthM !== undefined &&
+                        rep.minRequiredWidthM !== undefined &&
+                        rep.minRequiredHeightM !== undefined && (
+                          <div className="mt-0.5 font-mono text-xs text-hf-muted tabular-nums">
+                            Min L×W×H: {rep.minRequiredLengthM}×{rep.minRequiredWidthM}×{rep.minRequiredHeightM} m
+                          </div>
+                        )}
                     </div>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-end gap-1.5 text-base font-semibold text-hf-primary opacity-90 group-hover:opacity-100">
+                  {rep.dimensionNote && (
+                    <div className="mt-3 rounded-md border border-hf-danger/30 bg-hf-danger/10 px-3 py-2 text-xs font-medium text-hf-danger">
+                      {rep.dimensionNote}
+                    </div>
+                  )}
+
+                  <div className="mt-4 flex items-center justify-end gap-1.5 text-base font-medium text-hf-primary opacity-90 group-hover:opacity-100">
                     <span>Edit Room</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </div>
@@ -1160,11 +1634,11 @@ export const AnalysisView: React.FC = () => {
         )}
       </section>
 
-      {/* 6. Interactive Quick-Fix Action Deck (Bold, Clear, Large Type) */}
+      {/* 6. Interactive Quick-Fix Action Deck */}
       <section aria-label="Recommended fixes">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-hf-text">
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-hf-text">
               {s.issues.length === 0
                 ? 'All Checks Passed'
                 : `Quick Fixes (${visibleIssues.length})`}
@@ -1184,7 +1658,7 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFixFilter('all')}
-                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-medium transition-colors ${
                     fixFilter === 'all'
                       ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
@@ -1195,7 +1669,7 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFixFilter('critical')}
-                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-medium transition-colors ${
                     fixFilter === 'critical'
                       ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
@@ -1206,7 +1680,7 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFixFilter('auto')}
-                  className={`rounded-[6px] px-4 py-2 font-semibold transition-colors ${
+                  className={`rounded-[6px] px-4 py-2 font-medium transition-colors ${
                     fixFilter === 'auto'
                       ? 'bg-hf-primary text-hf-on-accent'
                       : 'text-hf-muted hover:text-hf-text'
@@ -1220,7 +1694,7 @@ export const AnalysisView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleApplyNextFix}
-                  className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-base font-bold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
+                  className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-base font-medium text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
                 >
                   <Sparkles className="h-5 w-5" /> Apply Next Fix
                 </button>
@@ -1230,7 +1704,7 @@ export const AnalysisView: React.FC = () => {
         </div>
 
         {s.issues.length === 0 ? (
-          <div className="rounded-[10px] border border-hf-success/50 bg-hf-workspace p-6 text-xl font-medium text-hf-success">
+          <div className="rounded-[10px] border border-hf-success/50 bg-hf-workspace p-6 text-xl font-normal text-hf-success">
             Everything looks balanced and ready.
           </div>
         ) : visibleIssues.length === 0 ? (
@@ -1242,7 +1716,7 @@ export const AnalysisView: React.FC = () => {
                 setSelectedCategoryKey(null);
                 setFixFilter('all');
               }}
-              className="rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-2.5 text-base font-semibold text-hf-text hover:border-hf-primary"
+              className="rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-2.5 text-base font-medium text-hf-text hover:border-hf-primary"
             >
               Show All Fixes
             </button>
@@ -1262,18 +1736,18 @@ export const AnalysisView: React.FC = () => {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-base font-bold">
+                      <div className="flex flex-wrap items-center gap-2 text-base font-medium">
                         <span className={`capitalize ${badgeTone}`}>{issue.severity}</span>
                         {issue.affectedLabels.length > 0 && (
                           <>
                             <span className="text-hf-subtle" aria-hidden="true">·</span>
-                            <span className="text-hf-muted font-semibold">
+                            <span className="text-hf-muted font-normal">
                               {issue.affectedLabels.join(', ')}
                             </span>
                           </>
                         )}
                       </div>
-                      <h3 className="mt-2 font-display text-2xl font-bold text-hf-text leading-snug">
+                      <h3 className="mt-2 font-display text-2xl font-medium text-hf-text leading-snug">
                         {issue.title}
                       </h3>
                     </div>
@@ -1284,7 +1758,7 @@ export const AnalysisView: React.FC = () => {
                         setOpenTips((prev) => ({ ...prev, [issue.id]: !prev[issue.id] }))
                       }
                       aria-expanded={tipOpen}
-                      className="no-print flex shrink-0 items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3.5 py-2 text-base font-semibold text-hf-muted hover:text-hf-text"
+                      className="no-print flex shrink-0 items-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3.5 py-2 text-base font-medium text-hf-muted hover:text-hf-text"
                     >
                       <span>Tip</span>
                       <ChevronDown
@@ -1304,7 +1778,7 @@ export const AnalysisView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => applyFix(issue.fix!)}
-                        className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-lg font-bold text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
+                        className="flex items-center gap-2 rounded-[7px] bg-hf-primary px-5 py-3 text-lg font-medium text-hf-on-accent hover:bg-hf-primary-hover transition-colors whitespace-nowrap"
                       >
                         <Wrench className="h-5 w-5" /> {issue.fix.label}
                       </button>
@@ -1313,7 +1787,7 @@ export const AnalysisView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => focusAffected(issue.affectedIds)}
-                        className="flex items-center gap-2 rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-3 text-lg font-semibold text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                        className="flex items-center gap-2 rounded-[7px] border border-hf-border bg-hf-elevated px-5 py-3 text-lg font-medium text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
                       >
                         <Crosshair className="h-5 w-5 text-hf-primary" /> Open Room
                       </button>

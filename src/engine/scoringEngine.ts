@@ -1,15 +1,24 @@
 import { CORE_ZONE_TYPES, ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import { evaluateAdjacencyAndNoise } from '@/src/engine/adjacencyEngine';
-import { evaluateZoneCapacities } from '@/src/engine/capacityEngine';
+import {
+  auditZoneDimensions,
+  evaluateRadiationShelterCrewCapacity,
+  evaluateZoneCapacities,
+  getZoneMinimumRequirements,
+} from '@/src/engine/capacityEngine';
 import { buildDependencyGraph } from '@/src/engine/dependencyEngine';
 import {
   boxesOverlap3D,
   computeModuleGrossVolumeM3,
+  detectHatchObstructions,
   getModuleUsableEnvelope,
   getZoneLocalBounds3D,
   isZoneInsideModule,
 } from '@/src/engine/geometryEngine';
-import { evaluateEgressRoutes } from '@/src/engine/routeEngine';
+import {
+  evaluateEgressRoutes,
+  evaluateModuleInteriorConnectivity,
+} from '@/src/engine/routeEngine';
 import { getRuleById } from '@/src/engine/ruleRegistry';
 import {
   CategoryAssessment,
@@ -30,7 +39,8 @@ export function getRequiredNhvPerCrewM3(design: HabitatDesign): number {
 
 /**
  * Finds a collision-free candidate (x, z) inside a module for a zone,
- * avoiding other zones and hatch clearance boxes.
+ * avoiding other zones, hatch clearance boxes, and central walkways while
+ * guaranteeing the module's 2D interior walkable path stays unblocked.
  */
 export function findValidPlacementInModule(
   design: HabitatDesign,
@@ -38,12 +48,16 @@ export function findValidPlacementInModule(
   zoneLength: number,
   zoneWidth: number,
   zoneHeight: number,
-  excludeZoneId?: string
+  excludeZoneId?: string,
+  rotationDeg: ZoneSpec['rotationDeg'] = 0
 ): { x: number; z: number } | null {
   const mod = design.modules.find((m) => m.id === moduleId);
   if (!mod) return null;
   const env = getModuleUsableEnvelope(mod);
   const step = 0.25;
+  const rotated = rotationDeg === 90 || rotationDeg === 270;
+  const effLen = rotated ? zoneWidth : zoneLength;
+  const effWid = rotated ? zoneLength : zoneWidth;
 
   const candidateProbe: ZoneSpec = {
     id: excludeZoneId ?? '__probe__',
@@ -56,11 +70,13 @@ export function findValidPlacementInModule(
     length: zoneLength,
     width: zoneWidth,
     height: zoneHeight,
-    rotationDeg: 0,
+    rotationDeg,
   };
 
-  for (let x = -env.halfLength + zoneLength / 2; x <= env.halfLength - zoneLength / 2 + 0.01; x += step) {
-    for (let z = -env.halfWidth + zoneWidth / 2; z <= env.halfWidth - zoneWidth / 2 + 0.01; z += step) {
+  const candidates: { x: number; z: number; penalty: number }[] = [];
+
+  for (let x = -env.halfLength + effLen / 2; x <= env.halfLength - effLen / 2 + 0.01; x += step) {
+    for (let z = -env.halfWidth + effWid / 2; z <= env.halfWidth - effWid / 2 + 0.01; z += step) {
       candidateProbe.x = Number(x.toFixed(2));
       candidateProbe.z = Number(z.toFixed(2));
       if (!isZoneInsideModule(candidateProbe, mod).valid) continue;
@@ -75,27 +91,55 @@ export function findValidPlacementInModule(
         maxZ: probeBounds.maxZ + 0.12,
       };
       let collides = false;
+      let aislePenalty = 0;
       for (const other of design.zones) {
         if (other.moduleId !== moduleId || other.id === excludeZoneId) continue;
-        if (boxesOverlap3D(paddedProbeBounds, getZoneLocalBounds3D(other), 0.0)) {
+        const ob = getZoneLocalBounds3D(other);
+        if (boxesOverlap3D(paddedProbeBounds, ob, 0.0)) {
           collides = true;
           break;
+        }
+        const overlapX = Math.min(probeBounds.maxX, ob.maxX) - Math.max(probeBounds.minX, ob.minX);
+        const gapZ = Math.max(probeBounds.minZ - ob.maxZ, ob.minZ - probeBounds.maxZ);
+        if (overlapX >= 0.35 && gapZ >= 0 && gapZ < 0.78) {
+          aislePenalty += 40 + (0.78 - gapZ) * 30;
         }
       }
       if (collides) continue;
 
-      // Also check hatch clearance
       const testDesign: HabitatDesign = {
         ...design,
         zones: [...design.zones.filter((z2) => z2.id !== excludeZoneId), candidateProbe],
       };
-      const egress = evaluateEgressRoutes(testDesign);
-      const blocksAny = egress.obstructions.some((o) =>
-        o.obstructingZoneIds.includes(candidateProbe.id)
-      );
-      if (!blocksAny) {
-        return { x: candidateProbe.x, z: candidateProbe.z };
+
+      // Check hatch clearance inside this module
+      const obstructions = detectHatchObstructions(testDesign);
+      if (obstructions.some((o) => o.obstructingZoneIds.includes(candidateProbe.id))) {
+        continue;
       }
+
+      // Strongly prefer side-wall alignment (away from central z=0 walkway)
+      const distFromWall = Math.max(0, env.halfWidth - effWid / 2 - Math.abs(candidateProbe.z));
+      const corridorPenalty = distFromWall * 8 + (Math.abs(candidateProbe.z) < 0.45 ? 18 : 0);
+      candidates.push({
+        x: candidateProbe.x,
+        z: candidateProbe.z,
+        penalty: aislePenalty + corridorPenalty,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => a.penalty - b.penalty);
+  const baseZones = design.zones.filter((z2) => z2.id !== excludeZoneId);
+
+  for (const cand of candidates) {
+    const testProbe = { ...candidateProbe, x: cand.x, z: cand.z };
+    const walk = evaluateModuleInteriorConnectivity(
+      { ...design, zones: [...baseZones, testProbe] },
+      moduleId
+    );
+    if (!walk || walk.fullyConnected) {
+      return { x: cand.x, z: cand.z };
     }
   }
   return null;
@@ -467,36 +511,68 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     capPassed++;
   }
 
-  // Check Food, Exercise, and Storage minimum sizing against crew size & duration
+  // Check ALL placed zones for minimum floor area, usable volume, AND length/width/height dimensions
   let undersizedCoreCount = 0;
   for (const rep of cap.zoneReports) {
     if (rep.grossVolumeM3 <= 0) continue; // damaged or isolated already flagged
-    if (
-      (rep.type === 'food' || rep.type === 'exercise' || rep.type === 'storage') &&
-      (rep.floorAreaM2 + 0.05 < rep.minRequiredAreaM2 ||
-        (rep.type === 'storage' && rep.grossVolumeM3 + 0.1 < rep.minRequiredVolumeM3))
-    ) {
+    if (rep.type === 'sleep' || rep.type === 'radiation_shelter') continue; // sleep & radiation shelter have dedicated authoritative checks
+    const zoneSpec = activeZones.find((z) => z.id === rep.zoneId);
+    if (!zoneSpec) continue;
+    const minReq = getZoneMinimumRequirements(
+      rep.type,
+      crew,
+      design.mission.durationDays,
+      t.usableVolumeFraction
+    );
+    const dimAudit = auditZoneDimensions(zoneSpec, minReq, t.usableVolumeFraction);
+
+    if (!dimAudit.valid) {
       capFailed++;
       undersizedCoreCount++;
+      const isCriticalDim =
+        !dimAudit.heightOk && zoneSpec.height < minReq.minHeightM - 0.25;
       issues.push({
         id: `issue-min-size-${rep.zoneId}`,
         ruleId: 'CAP-003',
         category: 'crewCapacity',
-        severity: 'moderate',
+        severity: isCriticalDim ? 'major' : 'moderate',
         title: `${rep.name} undersized for ${crew} crew (${design.mission.durationDays}d)`,
         affectedIds: [rep.zoneId],
         affectedLabels: [rep.name],
-        measuredValue: `${rep.floorAreaM2} m² / ${rep.grossVolumeM3} m³ (supports ${rep.supportsCrewCount ?? 0} crew)`,
-        expectedValue: `>= ${rep.minRequiredAreaM2} m² / ${rep.minRequiredVolumeM3} m³`,
-        explanation: rep.notes,
-        whyItMatters: `Zone only accommodates ~${rep.supportsCrewCount ?? 0} crew, below the ${crew}-crew mission target.`,
-        recommendedAction: `Expand ${rep.name} to at least ${rep.minRequiredAreaM2} m² floor area (${rep.minRequiredVolumeM3} m³).`,
+        measuredValue: `${zoneSpec.length.toFixed(1)}×${zoneSpec.width.toFixed(1)}×${zoneSpec.height.toFixed(1)} m (${rep.floorAreaM2} m² · ${rep.usableVolumeM3} m³ usable)`,
+        expectedValue: `>= ${minReq.minAreaM2} m² · ${minReq.minVolumeM3} m³ usable · >= ${minReq.minLengthM}×${minReq.minWidthM}×${minReq.minHeightM} m`,
+        explanation: `${dimAudit.summary ?? ''} ${rep.notes}`.trim(),
+        whyItMatters: `Physical dimensions or usable volume cannot safely support ${crew} crew (${dimAudit.deficits.join('; ')}).`,
+        recommendedAction: `Expand ${rep.name} to at least ${minReq.minLengthM}×${minReq.minWidthM}×${minReq.minHeightM} m (${minReq.minAreaM2} m² · ${minReq.minVolumeM3} m³ usable).`,
         sourceType: 'project_rule',
-        sourceCitation: 'Crew & Duration Zone Sizing Rule',
-        limitations: 'Assumes deterministic crew-ratio footprint formulas.',
+        sourceCitation: 'Crew, Duration & Physical Dimension Sizing Rule',
+        limitations: 'Checks floor area, usable volume (72% net), and minimum length/width/height.',
         blocking: false,
       });
     }
+  }
+
+  // Flag completely empty habitat (modules exist, 0 interior zones placed)
+  if (activeModules.length > 0 && activeZones.length === 0) {
+    issues.push({
+      id: 'issue-empty-habitat',
+      ruleId: 'CAP-003',
+      category: 'crewCapacity',
+      severity: 'critical',
+      title: 'Empty habitat hull — no functional zones placed',
+      affectedIds: activeModules.map((m) => m.id),
+      affectedLabels: activeModules.map((m) => m.name),
+      measuredValue: '0 interior zones',
+      expectedValue: '>= 7 core functional zones',
+      explanation:
+        'Habitat modules contain zero interior compartments (no sleeping quarters, galley, hygiene, medical, storage, or life support).',
+      whyItMatters: 'An empty pressurized shell cannot sustain crew life, rest, food, or emergency survival.',
+      recommendedAction: 'Place core functional zones from the bottom tray or run Auto-Design.',
+      sourceType: 'project_rule',
+      sourceCitation: 'Minimum Habitable Outfitting Invariant',
+      limitations: 'Checks presence of outfitted functional zones inside active modules.',
+      blocking: true,
+    });
   }
 
   // 4. Egress & Hatch Clearance
@@ -551,6 +627,64 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
     });
   }
 
+  for (const block of egress.interiorBlockages) {
+    egressFailed++;
+    const blockerId = block.blockingZoneIds[0];
+    const blocker = blockerId ? design.zones.find((z) => z.id === blockerId) : undefined;
+    const relocation = blocker
+      ? findValidPlacementInModule(
+          design,
+          block.moduleId,
+          blocker.length,
+          blocker.width,
+          blocker.height,
+          blocker.id,
+          blocker.rotationDeg
+        )
+      : null;
+
+    const cutTargets = [...block.unreachableZoneNames, ...block.severedHatchNames];
+    issues.push({
+      id: `issue-path-blocked-${block.moduleId}`,
+      ruleId: 'EGR-004',
+      category: 'egressRoutes',
+      severity: 'critical',
+      title: `Path blocked inside ${block.moduleName} by ${block.blockingZoneNames.join(', ')}`,
+      affectedIds: [
+        block.moduleId,
+        ...block.blockingZoneIds,
+        ...block.unreachableZoneIds,
+        ...block.severedHatchIds,
+      ],
+      affectedLabels: [
+        block.moduleName,
+        ...block.blockingZoneNames,
+        ...cutTargets,
+      ],
+      measuredValue: '0 clear path',
+      expectedValue: '>= 0.65 m continuous walkable corridor',
+      explanation: `${block.summary} Crew cannot traverse past ${block.blockingZoneNames.join(', ') || 'center obstacle'} to reach ${cutTargets.join(', ') || 'opposite side'}.`,
+      whyItMatters:
+        'A compartment placed across the middle walkway isolates crew from essential rooms, transfer hatches, and emergency exits.',
+      recommendedAction: blocker
+        ? `Shift ${blocker.name} toward a side wall (left/right of central aisle) so crew can walk past freely.`
+        : `Rearrange zones inside ${block.moduleName} to open a continuous >= 0.65 m corridor.`,
+      sourceType: 'project_rule',
+      sourceCitation: '2D Interior Walkway BFS Reachability',
+      limitations: 'Checks 2D deck circulation around zone footprints with 0.58 m minimum body clearance.',
+      blocking: true,
+      fix:
+        blocker && relocation
+          ? {
+              label: `Move ${blocker.name} to side`,
+              description: `Shift ${blocker.name} to (${relocation.x}, ${relocation.z}) to clear the central walkway inside ${block.moduleName}.`,
+              actionType: 'relocate_zone',
+              payload: { zoneId: blocker.id, x: relocation.x, z: relocation.z },
+            }
+          : undefined,
+    });
+  }
+
   const unreachableZones = egress.routeResults.filter((r) => !r.isReachable);
   if (unreachableZones.length > 0) {
     egressFailed += unreachableZones.length;
@@ -564,12 +698,12 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       affectedLabels: unreachableZones.map((u) => u.zoneName),
       measuredValue: '0 reachable exits',
       expectedValue: '>= 1 reachable exit',
-      explanation: `BFS route check found no open path from ${unreachableZones.map((u) => u.zoneName).join(', ')} to any external exit.`,
+      explanation: `Route check found no open walkable path from ${unreachableZones.map((u) => u.zoneName).join(', ')} to any external exit.`,
       whyItMatters: 'Crew in isolated or blocked compartments cannot evacuate during a hazard.',
-      recommendedAction: 'Clear blocked hatches, open isolated connections, or add an external exit.',
+      recommendedAction: 'Clear blocked walkways or hatches, open isolated connections, or add an external exit.',
       sourceType: 'project_rule',
-      sourceCitation: 'Deterministic BFS Graph Reachability',
-      limitations: 'Topological reachability; evacuation transit time is not calculated.',
+      sourceCitation: 'Deterministic 2D + Inter-Module BFS Reachability',
+      limitations: 'Walkable deck + hatch graph reachability; evacuation transit time is not calculated.',
       blocking: true,
     });
   } else if (activeZones.length > 0) {
@@ -1318,8 +1452,14 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   // 8b. Radiation Storm Shelter Presence, Crew Sizing & Active Solar Particle Event Response
   const activeShelters = activeZones.filter((z) => z.type === 'radiation_shelter');
   const stormReinforced = Boolean(hazards?.stormShelterReinforced && activeModules.length > 0);
+  const minShelterReq = getZoneMinimumRequirements(
+    'radiation_shelter',
+    crew,
+    design.mission.durationDays,
+    t.usableVolumeFraction
+  );
   const rawShelterCap = activeShelters.reduce(
-    (sum, z) => sum + Math.max(1, Math.floor((z.length * z.width) / 0.65)),
+    (sum, z) => sum + evaluateRadiationShelterCrewCapacity(z, t.usableVolumeFraction, false, crew),
     0
   );
   const shelterCrewCap = stormReinforced ? Math.max(crew, rawShelterCap) : rawShelterCap;
@@ -1327,10 +1467,18 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   const shelterCoverage = !hasAnyStormShelter ? 0 : Math.min(1, shelterCrewCap / crew);
   const stormActive = Boolean(hazards?.radiationStormActive);
 
+  const shelterDimIssues = activeShelters
+    .map((s) => ({
+      shelter: s,
+      audit: auditZoneDimensions(s, minShelterReq, t.usableVolumeFraction),
+    }))
+    .filter((item) => !item.audit.valid);
+
   if (
     design.mission.durationDays >= t.requireRadiationShelterDays ||
     design.mission.environment !== 'orbit' ||
-    stormActive
+    stormActive ||
+    activeShelters.length > 0
   ) {
     if (!hasAnyStormShelter) {
       envFailed++;
@@ -1342,7 +1490,13 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       envScore -= penalty;
       const targetMod = activeModules[0];
       const spot = targetMod
-        ? findValidPlacementInModule(design, targetMod.id, 2.0, 1.8, 2.2)
+        ? findValidPlacementInModule(
+            design,
+            targetMod.id,
+            minShelterReq.minLengthM,
+            minShelterReq.minWidthM,
+            minShelterReq.minHeightM
+          )
         : null;
       issues.push({
         id: stormActive ? 'issue-env-storm-unshielded' : 'issue-env-shelter',
@@ -1355,7 +1509,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
         affectedIds: [],
         affectedLabels: ['Radiation Shelter'],
         measuredValue: '0 shelters',
-        expectedValue: `>= ${crew}-crew shelter`,
+        expectedValue: `>= ${crew}-crew shelter (${minShelterReq.minAreaM2} m² · ${minShelterReq.minVolumeM3} m³ usable)`,
         explanation: stormActive
           ? `An active Solar Particle Event hits this ${design.mission.environment} habitat with zero active radiation shelter capacity.`
           : `This ${design.mission.durationDays}-day ${design.mission.environment} mission lacks a dedicated radiation-shielded storm shelter for solar particle events.`,
@@ -1377,32 +1531,37 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
               }
             : undefined,
       });
-    } else if (shelterCrewCap < crew) {
+    } else if (shelterCrewCap < crew || shelterDimIssues.length > 0) {
       envFailed++;
-      const deficitRatio = 1 - shelterCoverage;
+      const deficitRatio = Math.max(0.15, 1 - shelterCoverage);
       envScore -= stormActive
         ? Math.round(14 + deficitRatio * 48)
-        : Math.round(6 + deficitRatio * 18);
+        : Math.round(10 + deficitRatio * 24);
+      const firstShelter = activeShelters[0];
+      const firstDimSummary = shelterDimIssues[0]?.audit.summary;
+      const measuredDim = firstShelter
+        ? `${firstShelter.length.toFixed(1)}×${firstShelter.width.toFixed(1)}×${firstShelter.height.toFixed(1)} m (${(firstShelter.length * firstShelter.width).toFixed(1)} m² · ${(firstShelter.length * firstShelter.width * firstShelter.height * t.usableVolumeFraction).toFixed(1)} m³ usable)`
+        : `${shelterCrewCap} crew refuge`;
       issues.push({
         id: 'issue-env-shelter-undersized',
         ruleId: 'ENV-002',
         category: 'environmentPreparedness',
-        severity: stormActive && shelterCoverage < 0.6 ? 'critical' : stormActive ? 'major' : 'moderate',
+        severity: stormActive && shelterCoverage < 0.6 ? 'critical' : 'major',
         title: stormActive
           ? `Radiation Shelter Overcrowded During Storm (${shelterCrewCap} / ${crew} crew)`
           : `Radiation Shelter undersized (${shelterCrewCap} / ${crew} crew)`,
         affectedIds: activeShelters.map((s) => s.id),
         affectedLabels: activeShelters.map((s) => s.name),
-        measuredValue: `${shelterCrewCap} crew refuge`,
-        expectedValue: `${crew} crew refuge (>= ${(crew * 0.65).toFixed(1)} m²)`,
+        measuredValue: `${shelterCrewCap} crew · ${measuredDim}`,
+        expectedValue: `${crew} crew refuge (>= ${minShelterReq.minAreaM2} m² · ${minShelterReq.minVolumeM3} m³ usable · >= ${minShelterReq.minLengthM}×${minShelterReq.minWidthM}×${minShelterReq.minHeightM} m)`,
         explanation: stormActive
-          ? `During the active radiation storm, shelter capacity only fits ${shelterCrewCap} of ${crew} crew (${crew - shelterCrewCap} exposed without shielded refuge).`
-          : `Shelter footprint supports ~${shelterCrewCap} crew at 0.65 m²/crew, short of ${crew} crew.`,
-        whyItMatters: 'All crew members must fit inside shielded volume simultaneously during Solar Particle Events.',
-        recommendedAction: 'Expand the Radiation Shelter footprint or reinforce adjacent water/cargo storage walls.',
+          ? `During the active radiation storm, shelter capacity only fits ${shelterCrewCap} of ${crew} crew (${crew - shelterCrewCap} exposed without shielded refuge). ${firstDimSummary ?? ''}`.trim()
+          : `Radiation shelter floor area, usable volume, and dimensions only safely hold ${shelterCrewCap} of ${crew} crew. ${firstDimSummary ?? ''}`.trim(),
+        whyItMatters: 'All crew members must fit inside shielded volume simultaneously during Solar Particle Events without unsafe crowding or insufficient headroom/width.',
+        recommendedAction: `Expand Radiation Shelter to at least ${minShelterReq.minLengthM}×${minShelterReq.minWidthM}×${minShelterReq.minHeightM} m (${minShelterReq.minAreaM2} m² · ${minShelterReq.minVolumeM3} m³ usable).`,
         sourceType: 'project_rule',
-        sourceCitation: 'SPE Shelter Volume-Per-Crew Sizing Rule',
-        limitations: 'Uses 0.65 m²/crew refuge footprint assumption.',
+        sourceCitation: 'SPE Shelter Volume, Area & Dimension Sizing Rule',
+        limitations: 'Uses 1.1 m²/crew floor & 1.58 m³ usable volume/crew refuge model.',
         blocking: stormActive && shelterCoverage < 0.6,
       });
     } else {
@@ -1414,45 +1573,64 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   }
 
   // Category score calculations (continuous, responsive across every subsystem)
+  const corePresentCount = CORE_ZONE_TYPES.filter((zt) => activeZoneTypes.has(zt)).length;
+  const isEmptyHabitat = activeModules.length > 0 && activeZones.length === 0;
+  const outfittingScale = isEmptyHabitat
+    ? 0
+    : Math.min(1, (corePresentCount + Math.min(2, Math.max(0, activeZones.length - corePresentCount)) * 0.2) / 4);
+
+  if (isEmptyHabitat) {
+    spaceScore = 0;
+    lifeSupportScore = 0;
+    lsStatus = 'fail';
+    resilienceScore = 0;
+    envScore = 0;
+  } else if (outfittingScale < 1) {
+    spaceScore = Math.round(spaceScore * (0.25 + 0.75 * outfittingScale));
+  }
+
   const geoScore =
-    activeModules.length === 0
+    activeModules.length === 0 || isEmptyHabitat
       ? 0
       : geometryFailed === 0
-      ? 100
+      ? Math.round(100 * outfittingScale)
       : Math.max(
           0,
           Math.round(
-            100 * Math.max(0, 1 - (geometryFailed / Math.max(1, activeZones.length)) * 1.35)
+            100 * outfittingScale * Math.max(0, 1 - (geometryFailed / Math.max(1, activeZones.length)) * 1.35)
           )
         );
 
-  const corePresentCount = CORE_ZONE_TYPES.filter((zt) => activeZoneTypes.has(zt)).length;
   const sleepRatio = Math.min(1, cap.sleepAvailable / cap.sleepRequired);
   const workRatio = Math.min(1, cap.workAvailable / cap.workRequired);
   const hygieneRatio = Math.min(1, cap.hygieneAvailable / cap.hygieneRequired);
   const exerciseRatio = Math.min(1, cap.exerciseAvailable / cap.exerciseRequired);
   const medicalRatio = cap.medicalAvailable >= 1 ? 1 : 0;
 
+  const foodReq = getZoneMinimumRequirements('food', crew, design.mission.durationDays, t.usableVolumeFraction);
+  const foodReports = cap.zoneReports.filter((r) => r.type === 'food' && r.grossVolumeM3 > 0);
+  const foodCrewCovered = foodReports.reduce((sum, r) => sum + (r.supportsCrewCount ?? 0), 0);
   const foodTotalArea = activeZones
     .filter((z) => z.type === 'food')
     .reduce((sum, z) => sum + z.length * z.width, 0);
-  const foodReqArea = Math.max(1.4, 1.4 + crew * 0.35);
-  const foodRatio = activeZoneTypes.has('food') ? Math.min(1, foodTotalArea / foodReqArea) : 0;
+  const foodRatio = activeZoneTypes.has('food')
+    ? Math.min(1, foodTotalArea / Math.max(1, foodReq.minAreaM2), foodCrewCovered / crew)
+    : 0;
 
-  const storageTotalGross = activeZones
+  const storageReq = getZoneMinimumRequirements('storage', crew, design.mission.durationDays, t.usableVolumeFraction);
+  const storageTotalUsable = activeZones
     .filter((z) => z.type === 'storage')
-    .reduce((sum, z) => sum + z.length * z.width * z.height, 0);
-  const storageReqGross = Math.min(28, Math.max(2.0, crew * Math.max(7, design.mission.durationDays) * 0.011) / 0.72);
+    .reduce((sum, z) => sum + z.length * z.width * z.height * t.usableVolumeFraction, 0);
   const storageRatio = activeZoneTypes.has('storage')
-    ? Math.min(1, storageTotalGross / Math.max(1, storageReqGross))
+    ? Math.min(1, storageTotalUsable / Math.max(1, storageReq.minVolumeM3))
     : 0;
 
   const equipAdequacy =
     (workRatio + hygieneRatio + exerciseRatio + medicalRatio + foodRatio + storageRatio) / 6;
-  const sizingPenalty = Math.min(12, undersizedCoreCount * 3);
+  const sizingPenalty = Math.min(25, undersizedCoreCount * 5);
 
   const capScore =
-    activeModules.length === 0
+    activeModules.length === 0 || isEmptyHabitat
       ? 0
       : Math.max(
           0,
@@ -1460,9 +1638,8 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
             100,
             Math.round(
               sleepRatio * 34 +
-                (corePresentCount / CORE_ZONE_TYPES.length) * 24 +
-                equipAdequacy * 32 +
-                10 -
+                (corePresentCount / CORE_ZONE_TYPES.length) * 34 +
+                equipAdequacy * 32 -
                 sizingPenalty
             )
           )
@@ -1472,28 +1649,31 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
 
   const activeReachableCount = egress.routeResults.filter((r) => r.isReachable).length;
   const activeRouteTotal = egress.routeResults.length;
-  const reachableFraction = activeRouteTotal > 0 ? activeReachableCount / activeRouteTotal : 1;
+  const reachableFraction = activeRouteTotal > 0 ? activeReachableCount / activeRouteTotal : 0;
   const dualEgressNeeded = crew > t.requireDualEgressAboveCrew || activeModules.length > 1;
   const redundancyPts = dualEgressNeeded ? (egress.reachableExitCount >= 2 ? 20 : 6) : 20;
   const obstructionPenalty = Math.min(25, egress.obstructions.length * 14);
+  const interiorBlockagePenalty = Math.min(45, egress.interiorBlockages.length * 24);
   const congestionPenalty = Math.min(15, congestionCount * 7);
   const partitionPenalty =
     egress.internalPartitionCount > 1 ? Math.min(34, (egress.internalPartitionCount - 1) * 26) : 0;
 
   const egressScore =
-    activeModules.length === 0 || egress.reachableExitCount === 0
+    activeModules.length === 0 || isEmptyHabitat || egress.reachableExitCount === 0
       ? 0
       : Math.max(
           0,
           Math.min(
             100,
             Math.round(
-              reachableFraction * 65 +
-                redundancyPts +
-                15 -
-                obstructionPenalty -
-                congestionPenalty -
-                partitionPenalty
+              outfittingScale *
+                (reachableFraction * 65 +
+                  redundancyPts +
+                  15 -
+                  obstructionPenalty -
+                  interiorBlockagePenalty -
+                  congestionPenalty -
+                  partitionPenalty)
             )
           )
         );
@@ -1508,11 +1688,11 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   }, 0);
 
   const adjScore =
-    activeModules.length === 0
+    activeModules.length === 0 || isEmptyHabitat
       ? 0
       : adjConflicts.length === 0
-      ? 100
-      : Math.max(5, Math.round(100 - adjTotalPenalty));
+      ? Math.round(100 * outfittingScale)
+      : Math.max(5, Math.round(outfittingScale * (100 - adjTotalPenalty)));
 
   const categories: CategoryAssessment[] = [
     {
@@ -1681,7 +1861,7 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
 
   // Risk-Informed Non-Linear Coupling & Continuous Physical Deficit Aggregation
   let overallScore: number;
-  if (activeModules.length === 0) {
+  if (activeModules.length === 0 || isEmptyHabitat) {
     overallScore = 0;
   } else if (egress.reachableExitCount === 0) {
     overallScore = Math.round(Math.min(18, Math.max(4, uncappedRaw * 0.22)));
@@ -1733,10 +1913,12 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
       hazardPenalty += 12 * (1 - powerRatio);
     }
 
+    const undersizedZonePenalty = Math.min(9, undersizedCoreCount * 1.1);
+
     overallScore = Math.max(
       0,
       Math.min(
-        100,
+        99,
         Math.round(
           coupledBase -
             sleepDeficitPenalty -
@@ -1744,7 +1926,8 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
             lostModulePenalty -
             singleExitPenalty -
             partitionOverallPenalty -
-            hazardPenalty
+            hazardPenalty -
+            undersizedZonePenalty
         )
       )
     );
@@ -1785,9 +1968,9 @@ export function evaluateHabitatDesign(design: HabitatDesign): ScoreSummary {
   issues.sort((a, b) => sevRank[a.severity] - sevRank[b.severity]);
 
   const topReasonsBelow100 =
-    overallScore < 100
+    issues.length > 0
       ? issues.slice(0, 3).map((i) => `${i.title}: ${i.explanation}`)
-      : ['All implemented deterministic checks passed (coverage partial; not flight-certified).'];
+      : ['All implemented deterministic checks passed (max achievable score capped at 99% because nothing can be 100% perfect; coverage partial, not flight-certified).'];
 
   const contextTip =
     issues.length > 0

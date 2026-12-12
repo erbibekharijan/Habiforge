@@ -423,15 +423,189 @@ const ALLOWED_ACTION_TYPES = new Set([
   'focus_view',
 ]);
 
-function normalizeAssistantActions(raw: unknown): AssistantAction[] {
-  if (!Array.isArray(raw)) return [];
-  const valid: AssistantAction[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.type === 'string' && ALLOWED_ACTION_TYPES.has(obj.type)) {
-      valid.push(obj as AssistantAction);
+function toFiniteNum(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const parsed = Number(v.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+const ACTION_TYPE_ALIASES: Record<string, AssistantAction['type']> = {
+  resize_zone: 'update_zone',
+  fix_zone: 'update_zone',
+  modify_zone: 'update_zone',
+  edit_zone: 'update_zone',
+  move_zone: 'update_zone',
+  resize_module: 'update_module',
+  fix_module: 'update_module',
+  modify_module: 'update_module',
+  edit_module: 'update_module',
+  move_module: 'reposition_module',
+  fix_all: 'improve_all',
+  fix_conflicts: 'improve_all',
+  resolve_conflicts: 'improve_all',
+};
+
+const PATCHABLE_ZONE_FIELDS = [
+  'name',
+  'length',
+  'width',
+  'height',
+  'meetRequirement',
+  'rotationDeg',
+  'locked',
+  'targetModuleId',
+  'targetModuleName',
+  'moveDirection',
+  'x',
+  'z',
+  'dx',
+  'dz',
+  'nearZoneType',
+  'awayFromZoneType',
+  'stackedLevels',
+  'workstations',
+  'exerciseStations',
+  'hygieneUnits',
+  'medicalPositions',
+  'supportedCrewRating',
+  'powerOutputKw',
+];
+
+const PATCHABLE_MODULE_FIELDS = [
+  'name',
+  'length',
+  'width',
+  'height',
+  'shape',
+  'rotate90',
+  'side',
+  'anchorModuleId',
+  'anchorModuleName',
+  'gap',
+  'attached',
+  'x',
+  'z',
+  'dx',
+  'dz',
+  'isolated',
+  'damaged',
+];
+
+const NUMERIC_ACTION_FIELDS = new Set([
+  'length',
+  'width',
+  'height',
+  'x',
+  'z',
+  'dx',
+  'dz',
+  'gap',
+  'offset',
+  'rotationDeg',
+  'stackedLevels',
+  'workstations',
+  'exerciseStations',
+  'hygieneUnits',
+  'medicalPositions',
+  'supportedCrewRating',
+  'powerOutputKw',
+  'targetLength',
+  'targetWidth',
+  'crewSize',
+  'durationDays',
+]);
+
+function coerceNumericFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...obj };
+  for (const key of Object.keys(out)) {
+    if (NUMERIC_ACTION_FIELDS.has(key)) {
+      const n = toFiniteNum(out[key]);
+      if (n !== undefined) out[key] = n;
     }
+  }
+  return out;
+}
+
+function normalizeAssistantActions(raw: unknown): AssistantAction[] {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+  const valid: AssistantAction[] = [];
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rawObj = item as Record<string, unknown>;
+    const rawType = typeof rawObj.type === 'string' ? rawObj.type.trim().toLowerCase() : '';
+    const mappedType =
+      (ALLOWED_ACTION_TYPES.has(rawType) ? (rawType as AssistantAction['type']) : undefined) ??
+      ACTION_TYPE_ALIASES[rawType];
+    if (!mappedType) continue;
+
+    const normalized = coerceNumericFields({ ...rawObj, type: mappedType });
+
+    if (mappedType === 'update_zone') {
+      const existingPatch =
+        normalized.patch && typeof normalized.patch === 'object'
+          ? coerceNumericFields(normalized.patch as Record<string, unknown>)
+          : {};
+      for (const field of PATCHABLE_ZONE_FIELDS) {
+        if (normalized[field] !== undefined && existingPatch[field] === undefined) {
+          existingPatch[field] = normalized[field];
+        }
+      }
+      // If LLM omitted targetModuleId inside patch or vice versa, preserve module scoping cleanly
+      if (
+        normalized.moduleId !== undefined &&
+        normalized.targetModuleId === undefined &&
+        existingPatch.targetModuleId === undefined
+      ) {
+        normalized.targetModuleId = normalized.moduleId;
+      }
+      if (
+        normalized.moduleName !== undefined &&
+        normalized.targetModuleName === undefined &&
+        existingPatch.targetModuleName === undefined
+      ) {
+        normalized.targetModuleName = normalized.moduleName;
+      }
+      normalized.patch = existingPatch;
+
+      // Expand array targets if an LLM emits targetZoneIds or targetZoneNames
+      if (Array.isArray(normalized.targetZoneIds) && normalized.targetZoneIds.length > 0) {
+        for (const zId of normalized.targetZoneIds) {
+          if (typeof zId === 'string' && zId.trim()) {
+            valid.push({ ...normalized, type: mappedType, targetZoneId: zId });
+            if (valid.length >= 16) break;
+          }
+        }
+        if (valid.length >= 16) break;
+        continue;
+      }
+      if (Array.isArray(normalized.targetZoneNames) && normalized.targetZoneNames.length > 0) {
+        for (const zName of normalized.targetZoneNames) {
+          if (typeof zName === 'string' && zName.trim()) {
+            valid.push({ ...normalized, type: mappedType, targetZoneName: zName });
+            if (valid.length >= 16) break;
+          }
+        }
+        if (valid.length >= 16) break;
+        continue;
+      }
+    } else if (mappedType === 'update_module') {
+      const existingPatch =
+        normalized.patch && typeof normalized.patch === 'object'
+          ? coerceNumericFields(normalized.patch as Record<string, unknown>)
+          : {};
+      for (const field of PATCHABLE_MODULE_FIELDS) {
+        if (normalized[field] !== undefined && existingPatch[field] === undefined) {
+          existingPatch[field] = normalized[field];
+        }
+      }
+      normalized.patch = existingPatch;
+    }
+
+    valid.push({ ...normalized, type: mappedType });
     if (valid.length >= 16) break;
   }
   return valid;
@@ -446,14 +620,20 @@ BREVITY RULES (STRICT):
 - "naturalLanguageMetrics": MUST be "" and "recommendations": MUST be [] unless the user explicitly asks for a full diagnosis or recommendations.
 - When executing edits, summarize only the exact action(s) taken in 1 short sentence.
 
+ACTION EXECUTION RULE (CRITICAL):
+- NEVER claim in "reply" that you resized, fixed, moved, added, deleted, or modified any zone or module while returning "actions": [].
+- Every edit described in "reply" MUST have matching executable action object(s) in "actions".
+- If asked to fix or resize multiple named zones (e.g. two zones in Module A), emit a separate "update_zone" action for EACH zone (using its exact "targetZoneId" or "targetZoneName", plus "targetModuleId"/"targetModuleName" when scoped to a module, and "patch": { "meetRequirement": true }). Only emit "improve_all" when asked to fix ALL habitat conflicts.
+
 COORDINATE SYSTEM:
 - World X: -X = Left/West, +X = Right/East. World Z: -Z = Back/North/Top in 2D, +Z = Front/South/Bottom in 2D.
 - Zone (x, z) are module-local meters from parent module center. Module (x, z) are world meters.
 
 PRECISION EDITING & SCORE OPTIMIZATION:
+- SCORING SCALE & CAP: The total score limit is 100% (0–100% scale), but achievable layout scores are strictly capped at 99%—no one can reach 100% because nothing can be 100% perfect. If asked what the total score limit (or maximum score limit) is, ALWAYS say 100% is the total score limit, and explain that no layout can reach 100% (capped at 99%). Never say 99 is the total score limit.
 - If asked to increase/boost/maximize layout score or points: emit { "type": "maximize_score" } (adds a connected backup module if single-module to lift the 72% resilience cap, resolves all conflicts & SPOFs, resizes undersized rooms, boosts NHV margin, and repacks cleanly).
-- If asked to fix/resolve conflicts: emit { "type": "improve_all" }.
-- ZONE SIZING CONTROL: You have full control over every zone's length, width, and height (capped only by parent module ceiling height). Check "zones[].floorAreaM2" vs "minRequiredAreaM2" (and "grossVolumeM3" vs "minRequiredVolumeM3") to spot undersized zones like food/storage/exercise. Use "update_zone" with exact "length", "width", "height", or "meetRequirement": true (plus "add_module" or "update_module" if extra hull space is needed).
+- If asked to fix/resolve ALL conflicts: emit { "type": "improve_all" }.
+- ZONE SIZING CONTROL: You have full control over every zone's length, width, and height (capped only by parent module ceiling height). Check "zones[].floorAreaM2" vs "minRequiredAreaM2", "zones[].usableVolumeM3" vs "minRequiredVolumeM3", and "length/width/height" vs "minRequiredLengthM/minRequiredWidthM/minRequiredHeightM" (and "dimensionDeficits") to spot undersized zones. Use "update_zone" with exact "length", "width", "height", or "meetRequirement": true inside "patch" (plus "add_module" or "update_module" if extra hull space is needed).
 - MODULE CONTROL: You can add modules of any shape ("cylindrical" | "rectangular" | "square" | "spherical" — or "auto" to pick the best shape for the mission environment & zones), change any module's type/shape, resize it, rotate it, move it to any side, or populate zones inside it. Use "add_module", "update_module", "rotate_module", or "reposition_module". Multiple commands in one prompt should emit ordered actions (module resize/rotate first, reposition second, hatches/zones third).
 
 ALLOWED ZONE TYPES:
@@ -469,8 +649,8 @@ ACTION SCHEMAS ("actions": [] for pure Q&A):
 7. { "type": "swap_modules", "moduleAId"?: string, "moduleAName"?: string, "moduleBId"?: string, "moduleBName"?: string }
 8. { "type": "delete_module", "targetModuleId"?: string, "targetModuleName"?: string }
 9. { "type": "add_zone", "zoneType": "<ZoneType>", "targetModuleId"?: string, "targetModuleName"?: string, "name"?: string, "length"?: number, "width"?: number, "height"?: number, "rotationDeg"?: 0|90|180|270, "x"?: number, "z"?: number, "moveDirection"?: string, "stackedLevels"?: 1|2, "workstations"?: number, "exerciseStations"?: number, "hygieneUnits"?: number, "medicalPositions"?: number, "supportedCrewRating"?: number, "powerOutputKw"?: number }
-10. { "type": "update_zone", "targetZoneId"?: string, "targetZoneType"?: "<ZoneType>", "targetZoneName"?: string, "patch": { "name"?: string, "length"?: number, "width"?: number, "height"?: number, "meetRequirement"?: boolean, "rotationDeg"?: 0|90|180|270, "locked"?: boolean, "targetModuleId"?: string, "targetModuleName"?: string, "moveDirection"?: "left"|"right"|"front"|"back"|"north"|"south"|"east"|"west"|"center"|"top_left"|"top_right"|"bottom_left"|"bottom_right"|"auto_clear", "x"?: number, "z"?: number, "dx"?: number, "dz"?: number, "nearZoneType"?: "<ZoneType>", "awayFromZoneType"?: "<ZoneType>", "stackedLevels"?: 1|2, "workstations"?: number, "exerciseStations"?: number, "hygieneUnits"?: number, "medicalPositions"?: number, "supportedCrewRating"?: number, "powerOutputKw"?: number } }
-11. { "type": "delete_zone", "targetZoneId"?: string, "targetZoneType"?: "<ZoneType>", "targetZoneName"?: string }
+10. { "type": "update_zone", "targetZoneId"?: string, "targetZoneType"?: "<ZoneType>", "targetZoneName"?: string, "targetModuleId"?: string, "targetModuleName"?: string, "patch": { "name"?: string, "length"?: number, "width"?: number, "height"?: number, "meetRequirement"?: boolean, "rotationDeg"?: 0|90|180|270, "locked"?: boolean, "targetModuleId"?: string, "targetModuleName"?: string, "moveDirection"?: "left"|"right"|"front"|"back"|"north"|"south"|"east"|"west"|"center"|"top_left"|"top_right"|"bottom_left"|"bottom_right"|"auto_clear", "x"?: number, "z"?: number, "dx"?: number, "dz"?: number, "nearZoneType"?: "<ZoneType>", "awayFromZoneType"?: "<ZoneType>", "stackedLevels"?: 1|2, "workstations"?: number, "exerciseStations"?: number, "hygieneUnits"?: number, "medicalPositions"?: number, "supportedCrewRating"?: number, "powerOutputKw"?: number } }
+11. { "type": "delete_zone", "targetZoneId"?: string, "targetZoneType"?: "<ZoneType>", "targetZoneName"?: string, "targetModuleId"?: string, "targetModuleName"?: string }
 12. { "type": "swap_zones", "zoneAId"?: string, "zoneAType"?: "<ZoneType>", "zoneAName"?: string, "zoneBId"?: string, "zoneBType"?: "<ZoneType>", "zoneBName"?: string }
 13. { "type": "rebuild_around_zone", "zoneType": "<ZoneType>", "singleModuleOnly": boolean, "priority": "balanced"|"space_efficiency"|"crew_comfort"|"safety_redundancy", "targetLength"?: number, "targetWidth"?: number, "stackedLevels"?: 1|2, "targetModuleId"?: string }
 14. { "type": "update_hatch", "targetHatchId"?: string, "targetModuleId"?: string, "targetModuleName"?: string, "kind"?: "external_exit"|"internal_hatch", "wall"?: "north"|"south"|"east"|"west", "offset"?: number, "status"?: "open"|"closed" }
@@ -586,7 +766,7 @@ async function startServer() {
           typeof parsed.reply === 'string' && parsed.reply.trim()
             ? parsed.reply.trim()
             : 'Here is the updated habitat summary.',
-        actions: normalizeAssistantActions(parsed.actions),
+        actions: normalizeAssistantActions(parsed.actions ?? parsed.action ?? parsed.commands),
         generatedAt: new Date().toISOString(),
       };
 

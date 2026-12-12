@@ -1,12 +1,14 @@
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
+import { getZoneMinimumRequirements } from '@/src/engine/capacityEngine';
 import {
   boxesOverlap3D,
+  detectHatchObstructions,
   edgeDistance2D,
   getModuleUsableEnvelope,
   getZoneLocalBounds3D,
   isZoneInsideModule,
 } from '@/src/engine/geometryEngine';
-import { evaluateEgressRoutes } from '@/src/engine/routeEngine';
+import { evaluateModuleInteriorConnectivity } from '@/src/engine/routeEngine';
 import { evaluateHabitatDesign } from '@/src/engine/scoringEngine';
 import {
   DesignPriority,
@@ -61,7 +63,7 @@ function findBestPlacementForSpec(
     rotationDeg: 0,
   };
 
-  let best: { x: number; z: number; penalty: number } | null = null;
+  const candidates: { x: number; z: number; penalty: number }[] = [];
 
   for (let x = -env.halfLength + l / 2; x <= env.halfLength - l / 2 + 0.01; x += step) {
     for (let z = -env.halfWidth + w / 2; z <= env.halfWidth - w / 2 + 0.01; z += step) {
@@ -111,26 +113,34 @@ function findBestPlacementForSpec(
       }
       if (collides) continue;
 
-      // Hatch clearance check
       const testDesign: HabitatDesign = {
         ...design,
         zones: [...design.zones, probe],
       };
-      const egress = evaluateEgressRoutes(testDesign);
-      if (egress.obstructions.some((o) => o.obstructingZoneIds.includes(probe.id))) {
+      const obstructions = detectHatchObstructions(testDesign);
+      if (obstructions.some((o) => o.obstructingZoneIds.includes(probe.id))) {
         continue;
       }
 
       // Slight preference for neat wall alignment (away from central corridor z=0)
-      penalty += Math.max(0, 1.2 - Math.abs(probe.z)) * 2;
-
-      if (!best || penalty < best.penalty) {
-        best = { x: probe.x, z: probe.z, penalty };
-      }
+      penalty += Math.max(0, 1.5 - Math.abs(probe.z)) * 4;
+      candidates.push({ x: probe.x, z: probe.z, penalty });
     }
   }
 
-  return best;
+  candidates.sort((a, b) => a.penalty - b.penalty);
+  for (const cand of candidates) {
+    const testProbe = { ...probe, x: cand.x, z: cand.z };
+    const walk = evaluateModuleInteriorConnectivity(
+      { ...design, zones: [...design.zones, testProbe] },
+      moduleId
+    );
+    if (!walk || walk.fullyConnected) {
+      return cand;
+    }
+  }
+
+  return null;
 }
 
 export function generateCandidateLayouts(
@@ -226,9 +236,28 @@ function buildDeterministicCandidate(
     extra?: Partial<ZoneSpec>;
   }[] = [];
 
+  const days = clone.mission.durationDays;
+  const usableFrac = clone.ruleProfile.thresholds.usableVolumeFraction;
+
+  const sizeFor = (
+    type: ZoneType,
+    preferredW: number,
+    preferredH: number,
+    areaBonus = 1.04
+  ): { l: number; w: number; h: number } => {
+    const req = getZoneMinimumRequirements(type, crew, days, usableFrac);
+    const h = Number(Math.max(req.minHeightM, preferredH).toFixed(2));
+    const w = Number(Math.max(req.minWidthM, preferredW).toFixed(2));
+    const areaForVol = req.minVolumeM3 / (h * usableFrac);
+    const targetArea = Math.max(req.minAreaM2, areaForVol) * areaBonus;
+    const l = Number(Math.max(req.minLengthM, targetArea / w).toFixed(2));
+    return { l, w, h };
+  };
+
   if (priority === 'safety_redundancy' && hasMultipleModules) {
     const halfA = Math.ceil(crew / 2);
     const halfB = Math.max(2, crew - halfA);
+    const eclssDim = sizeFor('life_support', 1.4, 2.2, 1.05);
     specsToPlace.push(
       {
         targetModuleId: modA.id,
@@ -270,24 +299,21 @@ function buildDeterministicCandidate(
         targetModuleId: modA.id,
         type: 'life_support',
         name: 'Primary ECLSS A',
-        l: 1.3,
-        w: 1.2,
-        h: 2.1,
+        ...eclssDim,
         extra: { supportedCrewRating: crew },
       },
       {
         targetModuleId: modB.id,
         type: 'life_support',
         name: 'Backup ECLSS B',
-        l: 1.3,
-        w: 1.2,
-        h: 2.1,
+        ...eclssDim,
         extra: { supportedCrewRating: crew },
       }
     );
     changesSummary.push('Distributed sleeping pods and ECLSS across Module A and Module B.');
     tradeOffs.push('Eliminates single-module sleep/ECLSS concentration at the cost of tighter floor space.');
   } else {
+    const eclssDim = sizeFor('life_support', 1.5, 2.2, 1.05);
     specsToPlace.push({
       targetModuleId: modA.id,
       type: 'sleep',
@@ -310,12 +336,18 @@ function buildDeterministicCandidate(
       targetModuleId: modB.id,
       type: 'life_support',
       name: 'Life Support (ECLSS)',
-      l: 1.4,
-      w: 1.4,
-      h: 2.2,
+      ...eclssDim,
       extra: { supportedCrewRating: crew },
     });
   }
+
+  const foodDim = sizeFor('food', 1.8, 2.2, priority === 'space_efficiency' ? 1.02 : 1.12);
+  const hygieneDim = sizeFor('hygiene', 1.7, 2.2, 1.04);
+  const storageDim = sizeFor('storage', 1.85, 2.4, priority === 'space_efficiency' ? 1.02 : 1.06);
+  const workDim = sizeFor('work', 1.95, 2.25, priority === 'crew_comfort' ? 1.15 : 1.04);
+  const medicalDim = sizeFor('medical', 1.8, 2.2, 1.05);
+  const exerciseDim = sizeFor('exercise', 1.9, 2.25, priority === 'crew_comfort' ? 1.1 : 1.03);
+  const powerDim = sizeFor('power', 1.4, 2.15, 1.04);
 
   // Place core zones with quiet-in-A / active-in-B separation when multi-module
   specsToPlace.push(
@@ -323,84 +355,68 @@ function buildDeterministicCandidate(
       targetModuleId: modA.id,
       type: 'food',
       name: 'Food & Galley',
-      l: priority === 'space_efficiency' ? 2.0 : 2.3,
-      w: 1.8,
-      h: 2.2,
+      ...foodDim,
     },
     {
       targetModuleId: modA.id,
       type: 'hygiene',
       name: 'Hygiene & Sanitation',
-      l: 2.2,
-      w: 1.5,
-      h: 2.2,
+      ...hygieneDim,
       extra: { hygieneUnits: Math.max(2, Math.ceil(crew / 4)) },
     },
     {
       targetModuleId: modA.id,
       type: 'storage',
       name: 'Cargo & Storage',
-      l: priority === 'space_efficiency' ? 1.6 : 2.0,
-      w: 1.5,
-      h: 2.1,
+      ...storageDim,
     },
     {
       targetModuleId: modB.id,
       type: 'work',
       name: 'Work & Research Lab',
-      l: priority === 'crew_comfort' ? 3.2 : 2.8,
-      w: 1.9,
-      h: 2.2,
+      ...workDim,
       extra: { workstations: Math.max(3, Math.ceil(crew * 0.5)) },
     },
     {
       targetModuleId: modB.id,
       type: 'medical',
       name: 'Medical Bay',
-      l: 2.2,
-      w: 1.8,
-      h: 2.2,
+      ...medicalDim,
       extra: { medicalPositions: 1 },
     },
     {
       targetModuleId: modB.id,
       type: 'exercise',
       name: 'Exercise Area',
-      l: priority === 'crew_comfort' ? 2.4 : 2.1,
-      w: 1.8,
-      h: 2.2,
+      ...exerciseDim,
       extra: { exerciseStations: Math.max(1, Math.ceil(crew / 4)) },
     },
     {
       targetModuleId: modB.id,
       type: 'power',
       name: 'Power Bus',
-      l: 1.2,
-      w: 1.2,
-      h: 2.1,
+      ...powerDim,
       extra: { powerOutputKw: crew * 2.2 },
     }
   );
 
   if (clone.mission.environment === 'moon' || clone.mission.environment === 'mars') {
+    const airlockDim = sizeFor('airlock', 1.7, 2.2, 1.04);
     specsToPlace.push({
       targetModuleId: modB.id,
       type: 'airlock',
       name: 'EVA Airlock & Dust Lock',
-      l: 1.7,
-      w: 1.7,
-      h: 2.2,
+      ...airlockDim,
     });
   }
 
   if (clone.mission.durationDays >= clone.ruleProfile.thresholds.requireRadiationShelterDays) {
+    const shelterDim = sizeFor('radiation_shelter', crew >= 4 ? 1.8 : 1.55, 2.2, 1.04);
     specsToPlace.push({
       targetModuleId: modA.id,
       type: 'radiation_shelter',
       name: 'Radiation Shelter',
-      l: 1.8,
-      w: 1.6,
-      h: 2.2,
+      ...shelterDim,
     });
   }
 

@@ -246,6 +246,10 @@ export interface ZoneCapacityReport {
   floorAreaM2: number;
   minRequiredVolumeM3: number;
   minRequiredAreaM2: number;
+  minRequiredLengthM?: number;
+  minRequiredWidthM?: number;
+  minRequiredHeightM?: number;
+  dimensionNote?: string;
   supportsCrewCount: number | null;
   capacityLabel: string;
   availableCount: number | null;

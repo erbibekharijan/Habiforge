@@ -1,8 +1,13 @@
 import { CORE_ZONE_TYPES, ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import { evaluateAdjacencyAndNoise } from '@/src/engine/adjacencyEngine';
-import { getZoneMinimumRequirements } from '@/src/engine/capacityEngine';
+import {
+  auditZoneDimensions,
+  evaluateRadiationShelterCrewCapacity,
+  getZoneMinimumRequirements,
+} from '@/src/engine/capacityEngine';
 import {
   boxesOverlap3D,
+  detectHatchObstructions,
   edgeDistance2D,
   getEffectiveDimensions,
   getModuleUsableEnvelope,
@@ -11,7 +16,10 @@ import {
 } from '@/src/engine/geometryEngine';
 import { generateCandidateLayouts } from '@/src/engine/layoutGenerator';
 import { runAnalysisPossibilitySweep } from '@/src/engine/monteCarloPhysics';
-import { evaluateEgressRoutes } from '@/src/engine/routeEngine';
+import {
+  evaluateEgressRoutes,
+  evaluateModuleInteriorConnectivity,
+} from '@/src/engine/routeEngine';
 import {
   applyDeterministicFix,
   evaluateHabitatDesign,
@@ -488,40 +496,112 @@ function rotateModule90(design: HabitatDesign, moduleId: string): { ok: boolean;
   };
 }
 
+function normalizeZoneSearchName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(?:zone|zones|room|rooms|compartment|compartments|area|areas|bay|bays|the)\b/gi, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function findZoneMatch(
   design: HabitatDesign,
-  opts: { targetZoneId?: unknown; targetZoneType?: unknown; targetZoneName?: unknown }
+  opts: {
+    targetZoneId?: unknown;
+    targetZoneType?: unknown;
+    targetZoneName?: unknown;
+    targetModuleId?: unknown;
+    targetModuleName?: unknown;
+  }
 ): ZoneSpec | undefined {
-  if (typeof opts.targetZoneId === 'string') {
+  if (typeof opts.targetZoneId === 'string' && opts.targetZoneId.trim()) {
     const byId = design.zones.find((z) => z.id === opts.targetZoneId);
     if (byId) return byId;
   }
-  if (typeof opts.targetZoneName === 'string' && opts.targetZoneName.trim()) {
-    const needle = opts.targetZoneName.trim().toLowerCase();
-    const exact = design.zones.find((z) => z.name.toLowerCase() === needle);
-    if (exact) return exact;
-    const partial = design.zones.find((z) => z.name.toLowerCase().includes(needle));
-    if (partial) return partial;
+
+  const scopedMod =
+    opts.targetModuleId !== undefined || opts.targetModuleName !== undefined
+      ? findModuleMatch(design, {
+          targetModuleId: opts.targetModuleId,
+          targetModuleName: opts.targetModuleName,
+        })
+      : undefined;
+  const scopedZones = scopedMod
+    ? design.zones.filter((z) => z.moduleId === scopedMod.id)
+    : [];
+
+  const searchPool = (pool: ZoneSpec[]): ZoneSpec | undefined => {
+    if (pool.length === 0) return undefined;
+
+    if (typeof opts.targetZoneName === 'string' && opts.targetZoneName.trim()) {
+      const rawNeedle = opts.targetZoneName.trim().toLowerCase();
+      const normNeedle = normalizeZoneSearchName(opts.targetZoneName);
+
+      const exact = pool.find((z) => {
+        const zn = z.name.toLowerCase();
+        const normZn = normalizeZoneSearchName(z.name);
+        return zn === rawNeedle || (normNeedle.length > 0 && normZn === normNeedle);
+      });
+      if (exact) return exact;
+
+      const partial = pool.find((z) => {
+        const zn = z.name.toLowerCase();
+        const normZn = normalizeZoneSearchName(z.name);
+        return (
+          zn.includes(rawNeedle) ||
+          (normNeedle.length > 0 &&
+            (normZn.includes(normNeedle) || normNeedle.includes(normZn)))
+        );
+      });
+      if (partial) return partial;
+
+      if (normNeedle.length > 0) {
+        const qTokens = normNeedle.split(' ').filter((t) => t.length >= 2);
+        if (qTokens.length > 0) {
+          let bestTokenMatch: { zone: ZoneSpec; score: number } | null = null;
+          for (const z of pool) {
+            const zTokens = normalizeZoneSearchName(z.name).split(' ').filter(Boolean);
+            const hits = qTokens.filter((qt) =>
+              zTokens.some((zt) => zt === qt || zt.includes(qt) || qt.includes(zt))
+            ).length;
+            if (hits > 0 && hits >= Math.ceil(qTokens.length * 0.6)) {
+              const score = hits / Math.max(qTokens.length, zTokens.length);
+              if (!bestTokenMatch || score > bestTokenMatch.score) {
+                bestTokenMatch = { zone: z, score };
+              }
+            }
+          }
+          if (bestTokenMatch) return bestTokenMatch.zone;
+        }
+      }
+    }
+
+    const zType = normalizeZoneType(opts.targetZoneType ?? opts.targetZoneName);
+    if (zType) {
+      const matches = pool.filter((z) => z.type === zType);
+      if (matches.length <= 1) return matches[0];
+      // Prefer any undersized or conflicted one first when multiple of same type exist
+      const usableFrac = design.ruleProfile.thresholds.usableVolumeFraction;
+      const minReq = getZoneMinimumRequirements(
+        zType,
+        Math.max(1, design.mission.crewSize),
+        Math.max(7, design.mission.durationDays),
+        usableFrac
+      );
+      const undersized = matches.find((z) => !auditZoneDimensions(z, minReq, usableFrac).valid);
+      if (undersized) return undersized;
+      return matches[0];
+    }
+
+    return undefined;
+  };
+
+  if (scopedZones.length > 0) {
+    const scopedHit = searchPool(scopedZones);
+    if (scopedHit) return scopedHit;
   }
-  const zType = normalizeZoneType(opts.targetZoneType ?? opts.targetZoneName);
-  if (zType) {
-    const matches = design.zones.filter((z) => z.type === zType);
-    if (matches.length <= 1) return matches[0];
-    // When multiple zones of the same type exist (e.g. primary + backup), prefer any undersized or conflicted one first
-    const minReq = getZoneMinimumRequirements(
-      zType,
-      Math.max(1, design.mission.crewSize),
-      Math.max(7, design.mission.durationDays)
-    );
-    const undersized = matches.find(
-      (z) =>
-        z.length * z.width + 0.05 < minReq.minAreaM2 ||
-        (zType === 'storage' && z.length * z.width * z.height + 0.1 < minReq.minVolumeM3)
-    );
-    if (undersized) return undersized;
-    return matches[0];
-  }
-  return undefined;
+  return searchPool(design.zones);
 }
 
 function findModuleMatch(
@@ -585,8 +665,8 @@ function isPlacementClear(
     ...design,
     zones: [...design.zones.filter((z2) => !excludeIds.has(z2.id)), probe],
   };
-  const egress = evaluateEgressRoutes(testDesign);
-  return !egress.obstructions.some((o) => o.obstructingZoneIds.includes(probe.id));
+  const obstructions = detectHatchObstructions(testDesign);
+  return !obstructions.some((o) => o.obstructingZoneIds.includes(probe.id));
 }
 
 /**
@@ -674,7 +754,7 @@ function findBestPlacementWithScore(
     rotationDeg: 0,
   };
 
-  let best: { x: number; z: number; penalty: number } | null = null;
+  const candidates: { x: number; z: number; penalty: number }[] = [];
 
   for (let x = -env.halfLength + l / 2; x <= env.halfLength - l / 2 + 0.01; x += step) {
     for (let z = -env.halfWidth + w / 2; z <= env.halfWidth - w / 2 + 0.01; z += step) {
@@ -784,7 +864,8 @@ function findBestPlacementWithScore(
           penalty += (env.halfLength - probe.x) * 6 + (env.halfWidth - probe.z) * 6;
           break;
         case 'center':
-          penalty += Math.hypot(probe.x, probe.z) * 10;
+          // Middle along module X, but hug outer north/south walls so central walkway stays clear
+          penalty += Math.abs(probe.x) * 6 + Math.max(0, 1.5 - Math.abs(probe.z)) * 10;
           break;
         default:
           // Natural acoustic zoning when no direction specified: quiet -> left (-X), noisy -> right (+X), hug outer walls to preserve central aisle
@@ -793,17 +874,28 @@ function findBestPlacementWithScore(
           } else if (cat.noiseLevel === 'noisy') {
             penalty += (env.halfLength - probe.x) * 2.5;
           }
-          penalty += Math.max(0, 1.25 - Math.abs(probe.z)) * 3;
+          penalty += Math.max(0, 1.4 - Math.abs(probe.z)) * 6;
           break;
       }
 
-      if (!best || penalty < best.penalty) {
-        best = { x: probe.x, z: probe.z, penalty };
-      }
+      candidates.push({ x: probe.x, z: probe.z, penalty });
     }
   }
 
-  return best ? { x: best.x, z: best.z } : null;
+  candidates.sort((a, b) => a.penalty - b.penalty);
+  const baseZones = design.zones.filter((z2) => !excludes.has(z2.id));
+  for (const cand of candidates) {
+    const testProbe = { ...probe, x: cand.x, z: cand.z };
+    const walk = evaluateModuleInteriorConnectivity(
+      { ...design, zones: [...baseZones, testProbe] },
+      moduleId
+    );
+    if (!walk || walk.fullyConnected) {
+      return { x: cand.x, z: cand.z };
+    }
+  }
+
+  return candidates[0] ? { x: candidates[0].x, z: candidates[0].z } : null;
 }
 
 /**
@@ -1571,10 +1663,13 @@ export function improveAllHabitatConflicts(
       if (existsInActive || activeMods.length === 0) continue;
 
       const cat = ZONE_CATALOG[reqType];
-      const minReq = getZoneMinimumRequirements(reqType, crew, days);
-      const targetW = Number(Math.max(cat.defaultWidth, Math.min(2.6, Math.sqrt(minReq.minAreaM2 * 0.72))).toFixed(2));
-      const targetL = Number(Math.max(cat.defaultLength, (minReq.minAreaM2 + 0.25) / targetW).toFixed(2));
-      const targetH = Number(Math.max(cat.defaultHeight, reqType === 'sleep' ? 2.4 : 2.25).toFixed(2));
+      const usableFrac = working.ruleProfile.thresholds.usableVolumeFraction;
+      const minReq = getZoneMinimumRequirements(reqType, crew, days, usableFrac);
+      const targetH = Number(Math.max(cat.defaultHeight, minReq.minHeightM, reqType === 'sleep' ? 2.4 : 2.25).toFixed(2));
+      const reqAreaForVol = minReq.minVolumeM3 / Math.max(0.5, targetH * usableFrac);
+      const neededArea = Math.max(minReq.minAreaM2, reqAreaForVol) + 0.25;
+      const targetW = Number(Math.max(cat.defaultWidth, minReq.minWidthM, Math.min(2.6, Math.sqrt(neededArea * 0.72))).toFixed(2));
+      const targetL = Number(Math.max(cat.defaultLength, minReq.minLengthM, neededArea / targetW).toFixed(2));
 
       const hostOrder =
         reqType === 'airlock' || reqType === 'power' || reqType === 'life_support' || reqType === 'exercise'
@@ -1692,15 +1787,16 @@ export function improveAllHabitatConflicts(
       }
     }
 
-    // Pass 4d: Resize undersized room footprints & station counts (Food, Exercise, Storage, Shelter, Medical, Work, Hygiene)
+    // Pass 4d: Resize undersized room footprints, usable volumes, heights, lengths & station counts
     evalNow = evaluateHabitatDesign(working);
     const resizedRooms: string[] = [];
+    const usableFracNow = working.ruleProfile.thresholds.usableVolumeFraction;
     for (const z of [...working.zones]) {
       const host = activeMods.find((m) => m.id === z.moduleId);
       if (!host) continue;
-      const minReq = getZoneMinimumRequirements(z.type, crew, days);
+      const minReq = getZoneMinimumRequirements(z.type, crew, days, usableFracNow);
+      const dimAudit = auditZoneDimensions(z, minReq, usableFracNow);
       const area = z.length * z.width;
-      const grossVol = area * z.height;
 
       let nextL = z.length;
       let nextW = z.width;
@@ -1708,52 +1804,72 @@ export function improveAllHabitatConflicts(
       let extraPatch: Partial<ZoneSpec> = {};
       let needsResize = false;
 
-      if (z.type === 'storage' && (grossVol + 0.05 < minReq.minVolumeM3 || area + 0.05 < minReq.minAreaM2)) {
-        nextH = Number(Math.max(z.height, 2.35).toFixed(2));
-        const reqArea = Math.max(minReq.minAreaM2 + 0.25, (minReq.minVolumeM3 + 0.6) / nextH);
-        nextW = Number(Math.max(z.width, Math.min(2.4, Math.sqrt(reqArea * 0.65))).toFixed(2));
-        nextL = Number(Math.max(z.length, reqArea / nextW).toFixed(2));
+      if (z.type === 'storage' && !dimAudit.valid) {
+        nextH = Number(Math.max(z.height, 2.35, minReq.minHeightM).toFixed(2));
+        const reqArea = Math.max(minReq.minAreaM2 + 0.25, (minReq.minVolumeM3 + 0.4) / (nextH * usableFracNow));
+        nextW = Number(Math.max(z.width, minReq.minWidthM, Math.min(2.4, Math.sqrt(reqArea * 0.65))).toFixed(2));
+        nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
         needsResize = true;
       } else if (z.type === 'exercise') {
-        if (area + 0.05 < minReq.minAreaM2 || z.height < 2.2) {
-          nextH = Number(Math.max(z.height, 2.25).toFixed(2));
-          nextW = Number(Math.max(z.width, Math.min(2.35, Math.sqrt((minReq.minAreaM2 + 0.3) * 0.65))).toFixed(2));
-          nextL = Number(Math.max(z.length, (minReq.minAreaM2 + 0.35) / nextW).toFixed(2));
+        if (!dimAudit.valid) {
+          nextH = Number(Math.max(z.height, 2.25, minReq.minHeightM).toFixed(2));
+          const reqArea = Math.max(minReq.minAreaM2 + 0.3, (minReq.minVolumeM3 + 0.3) / (nextH * usableFracNow));
+          nextW = Number(Math.max(z.width, minReq.minWidthM, Math.min(2.35, Math.sqrt(reqArea * 0.65))).toFixed(2));
+          nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
           needsResize = true;
         }
         if ((z.exerciseStations ?? 0) < evalNow.exerciseRequired) {
           extraPatch.exerciseStations = evalNow.exerciseRequired;
           needsResize = true;
         }
-      } else if (z.type === 'food' && area + 0.05 < minReq.minAreaM2) {
-        nextW = Number(Math.max(z.width, 1.85).toFixed(2));
-        nextL = Number(Math.max(z.length, (minReq.minAreaM2 + 0.3) / nextW).toFixed(2));
+      } else if (z.type === 'food' && !dimAudit.valid) {
+        nextH = Number(Math.max(z.height, minReq.minHeightM, 2.15).toFixed(2));
+        const reqArea = Math.max(minReq.minAreaM2 + 0.3, (minReq.minVolumeM3 + 0.3) / (nextH * usableFracNow));
+        nextW = Number(Math.max(z.width, minReq.minWidthM, 1.85).toFixed(2));
+        nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
         needsResize = true;
       } else if (z.type === 'radiation_shelter') {
-        const reqShelterArea = Math.max(minReq.minAreaM2, crew * 0.65 + 0.25);
-        if (Math.floor(area / 0.65) < crew || area + 0.05 < reqShelterArea) {
-          nextW = Number(Math.max(z.width, 1.8).toFixed(2));
-          nextL = Number(Math.max(z.length, reqShelterArea / nextW).toFixed(2));
+        const capNow = evaluateRadiationShelterCrewCapacity(z, usableFracNow, false, crew);
+        if (capNow < crew || !dimAudit.valid) {
+          nextH = Number(Math.max(z.height, minReq.minHeightM, 2.2).toFixed(2));
+          const reqArea = Math.max(
+            minReq.minAreaM2 + 0.25,
+            crew * 1.1 + 0.25,
+            (minReq.minVolumeM3 + 0.3) / (nextH * usableFracNow)
+          );
+          nextW = Number(Math.max(z.width, minReq.minWidthM, 1.85).toFixed(2));
+          nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
           needsResize = true;
         }
-      } else if (z.type === 'medical' && (area < 3.25 || (z.medicalPositions ?? 1) < 1)) {
-        nextL = Number(Math.max(z.length, 2.05).toFixed(2));
-        nextW = Number(Math.max(z.width, 1.7).toFixed(2));
+      } else if (z.type === 'medical' && (!dimAudit.valid || (z.medicalPositions ?? 1) < 1)) {
+        nextH = Number(Math.max(z.height, minReq.minHeightM, 2.15).toFixed(2));
+        nextL = Number(Math.max(z.length, minReq.minLengthM, 2.05).toFixed(2));
+        nextW = Number(Math.max(z.width, minReq.minWidthM, 1.7).toFixed(2));
         extraPatch.medicalPositions = 1;
         needsResize = true;
-      } else if (z.type === 'work' && (z.workstations ?? 0) < evalNow.workRequired) {
-        extraPatch.workstations = evalNow.workRequired;
-        if (area + 0.05 < minReq.minAreaM2) {
-          nextW = Number(Math.max(z.width, 1.85).toFixed(2));
-          nextL = Number(Math.max(z.length, (minReq.minAreaM2 + 0.25) / nextW).toFixed(2));
+      } else if (z.type === 'work' && ((z.workstations ?? 0) < evalNow.workRequired || !dimAudit.valid)) {
+        extraPatch.workstations = Math.max(z.workstations ?? 0, evalNow.workRequired);
+        if (!dimAudit.valid) {
+          nextH = Number(Math.max(z.height, minReq.minHeightM, 2.15).toFixed(2));
+          const reqArea = Math.max(minReq.minAreaM2 + 0.25, (minReq.minVolumeM3 + 0.25) / (nextH * usableFracNow));
+          nextW = Number(Math.max(z.width, minReq.minWidthM, 1.85).toFixed(2));
+          nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
         }
         needsResize = true;
-      } else if (z.type === 'hygiene' && (z.hygieneUnits ?? 0) < evalNow.hygieneRequired) {
-        extraPatch.hygieneUnits = evalNow.hygieneRequired;
-        if (area + 0.05 < minReq.minAreaM2) {
-          nextW = Number(Math.max(z.width, 1.75).toFixed(2));
-          nextL = Number(Math.max(z.length, (minReq.minAreaM2 + 0.25) / nextW).toFixed(2));
+      } else if (z.type === 'hygiene' && ((z.hygieneUnits ?? 0) < evalNow.hygieneRequired || !dimAudit.valid)) {
+        extraPatch.hygieneUnits = Math.max(z.hygieneUnits ?? 0, evalNow.hygieneRequired);
+        if (!dimAudit.valid) {
+          nextH = Number(Math.max(z.height, minReq.minHeightM, 2.1).toFixed(2));
+          const reqArea = Math.max(minReq.minAreaM2 + 0.25, (minReq.minVolumeM3 + 0.25) / (nextH * usableFracNow));
+          nextW = Number(Math.max(z.width, minReq.minWidthM, 1.75).toFixed(2));
+          nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
         }
+        needsResize = true;
+      } else if (z.type !== 'sleep' && !dimAudit.valid && area > 0) {
+        nextH = Number(Math.max(z.height, minReq.minHeightM).toFixed(2));
+        const reqArea = Math.max(minReq.minAreaM2 + 0.2, (minReq.minVolumeM3 + 0.25) / (nextH * usableFracNow));
+        nextW = Number(Math.max(z.width, minReq.minWidthM).toFixed(2));
+        nextL = Number(Math.max(z.length, minReq.minLengthM, reqArea / nextW).toFixed(2));
         needsResize = true;
       }
 
@@ -1787,6 +1903,23 @@ export function improveAllHabitatConflicts(
     evalNow = evaluateHabitatDesign(working);
     const activeModsSpof = working.modules.filter((m) => !m.damaged && !m.isolated);
     if (activeModsSpof.length > 1 && evalNow.dependencyGraph.singlePointsOfFailure.length > 0) {
+      const backupDimFor = (
+        zType: ZoneType,
+        minAreaExtra: number,
+        minWidthFloor: number,
+        minHeightFloor: number
+      ) => {
+        const minReq = getZoneMinimumRequirements(zType, crew, days, usableFracNow);
+        const bh = Number(Math.max(minReq.minHeightM, minHeightFloor).toFixed(2));
+        const reqArea = Math.max(
+          minReq.minAreaM2 + minAreaExtra,
+          (minReq.minVolumeM3 + 0.35) / (bh * usableFracNow)
+        );
+        const bw = Number(Math.max(minReq.minWidthM, minWidthFloor).toFixed(2));
+        const bl = Number(Math.max(minReq.minLengthM, reqArea / bw).toFixed(2));
+        return { l: bl, w: bw, h: bh };
+      };
+
       const criticalBackupSpecs: {
         type: ZoneType;
         label: string;
@@ -1812,40 +1945,39 @@ export function improveAllHabitatConflicts(
             },
           },
         },
-        {
-          type: 'medical',
-          label: 'Backup Medical Station',
-          l: 2.05,
-          w: 1.65,
-          h: 2.2,
-          extra: { medicalPositions: 1 },
-        },
-        {
-          type: 'life_support',
-          label: 'Backup ECLSS Rack',
-          l: 1.6,
-          w: 1.35,
-          h: 2.1,
-          extra: { supportedCrewRating: Math.max(2, Math.ceil(crew * 0.5)) },
-        },
-        {
-          type: 'power',
-          label: 'Backup Power Bus',
-          l: 1.5,
-          w: 1.3,
-          h: 2.05,
-          extra: { powerOutputKw: Number(Math.max(4, reqPowerKw * 0.6).toFixed(1)) },
-        },
         (() => {
-          const foodReq = getZoneMinimumRequirements('food', crew, days);
-          const fw = 1.9;
-          const fl = Number(Math.max(2.05, (foodReq.minAreaM2 + 0.35) / fw).toFixed(2));
+          const d = backupDimFor('medical', 0.3, 1.7, 2.2);
+          return {
+            type: 'medical' as ZoneType,
+            label: 'Backup Medical Station',
+            ...d,
+            extra: { medicalPositions: 1 },
+          };
+        })(),
+        (() => {
+          const d = backupDimFor('life_support', 0.3, 1.5, 2.15);
+          return {
+            type: 'life_support' as ZoneType,
+            label: 'Backup ECLSS Rack',
+            ...d,
+            extra: { supportedCrewRating: Math.max(2, Math.ceil(crew * 0.5)) },
+          };
+        })(),
+        (() => {
+          const d = backupDimFor('power', 0.3, 1.45, 2.15);
+          return {
+            type: 'power' as ZoneType,
+            label: 'Backup Power Bus',
+            ...d,
+            extra: { powerOutputKw: Number(Math.max(4, reqPowerKw * 0.6).toFixed(1)) },
+          };
+        })(),
+        (() => {
+          const d = backupDimFor('food', 0.35, 1.9, 2.2);
           return {
             type: 'food' as ZoneType,
             label: 'Backup Galley Station',
-            l: fl,
-            w: fw,
-            h: 2.2,
+            ...d,
           };
         })(),
       ];
@@ -1920,6 +2052,11 @@ export function improveAllHabitatConflicts(
     for (const hId of evalNow.blockedHatchIds) {
       const h = working.hatches.find((item) => item.id === hId);
       if (h) dirtyModuleIds.add(h.moduleId);
+    }
+    for (const iss of evalNow.issues) {
+      if (iss.ruleId === 'EGR-004' && iss.affectedIds[0]) {
+        dirtyModuleIds.add(iss.affectedIds[0]);
+      }
     }
 
     if (dirtyModuleIds.size > 0) {
@@ -2091,6 +2228,7 @@ export function buildAssistantContext(
     allConflicts,
     metrics: {
       overallScore: score.overallScore,
+      totalScoreLimit: 100,
       status: score.status,
       normalOpsScore: score.normalOpsScore,
       emergencyResilienceScore: score.emergencyResilienceScore,
@@ -2158,6 +2296,14 @@ export function buildAssistantContext(
     })),
     zones: design.zones.map((z) => {
       const rep = score.zoneReports.find((r) => r.zoneId === z.id);
+      const usableFrac = design.ruleProfile.thresholds.usableVolumeFraction;
+      const minReq = getZoneMinimumRequirements(
+        z.type,
+        Math.max(1, design.mission.crewSize),
+        Math.max(7, design.mission.durationDays),
+        usableFrac
+      );
+      const dimAudit = auditZoneDimensions(z, minReq, usableFrac);
       return {
         id: z.id,
         name: z.name,
@@ -2172,9 +2318,15 @@ export function buildAssistantContext(
         rotationDeg: z.rotationDeg,
         locked: Boolean(z.locked),
         floorAreaM2: rep?.floorAreaM2 ?? Number((z.length * z.width).toFixed(1)),
-        minRequiredAreaM2: rep?.minRequiredAreaM2,
+        minRequiredAreaM2: rep?.minRequiredAreaM2 ?? minReq.minAreaM2,
+        usableVolumeM3:
+          rep?.usableVolumeM3 ?? Number((z.length * z.width * z.height * usableFrac).toFixed(1)),
         grossVolumeM3: rep?.grossVolumeM3 ?? Number((z.length * z.width * z.height).toFixed(1)),
-        minRequiredVolumeM3: rep?.minRequiredVolumeM3,
+        minRequiredVolumeM3: rep?.minRequiredVolumeM3 ?? minReq.minVolumeM3,
+        minRequiredLengthM: minReq.minLengthM,
+        minRequiredWidthM: minReq.minWidthM,
+        minRequiredHeightM: minReq.minHeightM,
+        dimensionDeficits: dimAudit.deficits,
         capacityStatus: rep?.status,
         stackedLevels: z.berthConfig?.stackedLevels,
         workstations: z.workstations,
@@ -2385,13 +2537,25 @@ function answerHabitatQuestion(
   score: ScoreSummary
 ): string | null {
   const lower = message.trim().toLowerCase();
+  const asksScoreLimit =
+    /\b(?:total\s+)?score\s*(?:limit|cap|ceiling)\b|\blimit\s+of\s+(?:the\s+)?score\b|\bmax(?:imum)?\s*(?:possible\s*)?score\b|\bhighest\s*(?:possible\s*)?score\b/.test(
+      lower
+    ) ||
+    (/(?:100\s*%?|99\s*%?)/.test(lower) &&
+      /\b(?:score|limit|max|reach|get|hit|achieve|possible|why|cap|perfect)\b/.test(lower) &&
+      !/\b(?:crew|day|days|meter|meters|m\b|module|zone|bed|berth)\b/.test(lower));
+
+  if (asksScoreLimit) {
+    return 'The total score limit is 100%, though no one can reach 100%—scores are capped at 99% because nothing can be 100% perfect.';
+  }
+
   const isCommandVerb =
     /\b(?:move|put|place|shift|reposition|slide|swap|switch|resize|make|add|create|remove|delete|rotate|set|change|rename|name|call|convert|turn|fix|improve|resolve|resove|reolve|solve|optimize|build|detach|disconnect|attach|connect|expand|shrink|widen|lengthen|isolate|repair|restore|upgrade|clean\s*up)\b/.test(
       lower
     );
   const looksLikeQuestion =
     message.includes('?') ||
-    /^(?:what|why|how|which|where|list|show|tell|explain|describe|check|compare|do i|are there|is there|how many)\b/.test(
+    /^(?:what|why|how|which|where|list|show|tell|explain|describe|check|compare|do i|are there|is there|how many|can|could|is it|will|would)\b/.test(
       lower
     );
 
@@ -2507,19 +2671,42 @@ export function parseLocalFallbackActions(
   const replies: string[] = [];
   let hasImproveAll = false;
   let lastModule: ModuleSpec | undefined;
-  let lastZoneType: ZoneType | undefined;
+  let lastZoneTypes: ZoneType[] = [];
+  let lastNamedZones: ZoneSpec[] = [];
+  let lastClauseUpdatedMeetReq = false;
 
   for (const clause of clauses) {
     const lower = clause.toLowerCase();
     let modRefs = extractModuleRefs(clause, design);
     const zoneTypes = extractZoneTypesInOrder(clause);
 
+    // Match explicit zone names in text (e.g. "Backup Power Bus", "Backup ECLSS Rack")
+    const zoneSearchPool = modRefs.length > 0
+      ? design.zones.filter((z) => modRefs.some((m) => m.id === z.moduleId))
+      : design.zones;
+    const namedHits: { idx: number; zone: ZoneSpec }[] = [];
+    for (const z of zoneSearchPool) {
+      const normName = normalizeZoneSearchName(z.name);
+      if (!normName) continue;
+      const pos = normalizeZoneSearchName(clause).indexOf(normName);
+      if (pos >= 0) {
+        namedHits.push({ idx: pos, zone: z });
+      }
+    }
+    namedHits.sort((a, b) => a.idx - b.idx);
+    const namedZones: ZoneSpec[] = [];
+    for (const h of namedHits) {
+      if (!namedZones.some((z) => z.id === h.zone.id)) namedZones.push(h.zone);
+    }
+
     // Carry forward pronoun reference ("make it 10x5", "rename it Core", "move it left")
-    if (modRefs.length === 0 && zoneTypes.length === 0 && lastModule && /\b(?:it|that module|this module|same module)\b/.test(lower)) {
+    if (modRefs.length === 0 && zoneTypes.length === 0 && namedZones.length === 0 && lastModule && /\b(?:it|that module|this module|same module)\b/.test(lower)) {
       modRefs = [lastModule];
     }
     if (modRefs.length > 0) lastModule = modRefs[0];
-    if (zoneTypes.length > 0) lastZoneType = zoneTypes[0];
+    if (zoneTypes.length > 0) lastZoneTypes = zoneTypes;
+    if (namedZones.length > 0) lastNamedZones = namedZones;
+    const lastZoneType = lastZoneTypes[0];
 
     const dir = extractDirection(clause);
     const dimsMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:m|meter|meters)?\s*[x×]\s*(\d+(?:\.\d+)?)(?:\s*[x×]\s*(\d+(?:\.\d+)?))?/);
@@ -2856,97 +3043,184 @@ export function parseLocalFallbackActions(
       continue;
     }
 
-    // 10. Zone add / delete / move / resize / rotate
+    // 10. Zone add / delete / move / resize / rotate (supports 1 or multiple zones in a single clause)
+    const activeNamedZones: ZoneSpec[] =
+      namedZones.length > 0
+        ? namedZones
+        : zoneTypes.length === 0 && lastNamedZones.length > 0 && /\b(?:it|them|that zone|that room|this room|resize)\b/.test(lower)
+        ? lastNamedZones
+        : [];
     const activeZoneTypes: ZoneType[] =
       zoneTypes.length > 0
         ? zoneTypes
-        : lastZoneType && /\b(?:it|that zone|that room|this room)\b/.test(lower)
-        ? [lastZoneType]
+        : lastZoneTypes.length > 0 && /\b(?:it|them|that zone|that room|this room|resize)\b/.test(lower)
+        ? lastZoneTypes
         : [];
-    if (activeZoneTypes.length > 0) {
-      const zType = activeZoneTypes[0];
+
+    if (activeNamedZones.length > 0 || activeZoneTypes.length > 0) {
+      const typesForAddDelete: ZoneType[] =
+        activeZoneTypes.length > 0 ? activeZoneTypes : activeNamedZones.map((z) => z.type);
+
       if (lower.includes('add') || lower.includes('create') || lower.includes('new') || lower.includes('put') || lower.includes('place')) {
-        for (const zt of activeZoneTypes) {
+        for (const zt of typesForAddDelete) {
           actions.push({
             type: 'add_zone',
             zoneType: zt,
             targetModuleId: modRefs[0]?.id,
-            length: activeZoneTypes.length === 1 && dimsMatch ? Number(dimsMatch[1]) : undefined,
-            width: activeZoneTypes.length === 1 && dimsMatch ? Number(dimsMatch[2]) : undefined,
+            length: typesForAddDelete.length === 1 && dimsMatch ? Number(dimsMatch[1]) : undefined,
+            width: typesForAddDelete.length === 1 && dimsMatch ? Number(dimsMatch[2]) : undefined,
             moveDirection: dir ?? undefined,
           });
         }
-        replies.push(`Added ${activeZoneTypes.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
+        replies.push(`Added ${typesForAddDelete.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
+        lastClauseUpdatedMeetReq = false;
         continue;
       }
       if (lower.includes('delete') || lower.includes('remove')) {
-        for (const zt of activeZoneTypes) {
-          actions.push({ type: 'delete_zone', targetZoneType: zt });
+        if (activeNamedZones.length > 0) {
+          for (const nz of activeNamedZones) {
+            actions.push({ type: 'delete_zone', targetZoneId: nz.id, targetZoneName: nz.name, targetModuleId: nz.moduleId });
+          }
+          replies.push(`Removed ${activeNamedZones.map((z) => z.name).join(', ')}`);
+        } else {
+          for (const zt of typesForAddDelete) {
+            actions.push({ type: 'delete_zone', targetZoneType: zt, targetModuleId: modRefs[0]?.id });
+          }
+          replies.push(`Removed ${typesForAddDelete.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
         }
-        replies.push(`Removed ${activeZoneTypes.map((z) => ZONE_CATALOG[z].shortLabel).join(', ')}`);
+        lastClauseUpdatedMeetReq = false;
         continue;
       }
 
-      const existing = findZoneMatch(design, { targetZoneType: zType }) ?? design.zones.find((z) => z.type === zType);
-      const patch: Record<string, unknown> = {};
-      if (modRefs[0]) patch.targetModuleId = modRefs[0].id;
-      if (lower.includes('rotate')) {
-        patch.rotationDeg = (((existing?.rotationDeg ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+      const isSingleRelativePlacement =
+        activeZoneTypes.length >= 2 &&
+        activeNamedZones.length <= 1 &&
+        (lower.includes('away') || lower.includes('far') || lower.includes('separate') || lower.includes('near') || lower.includes('next') || lower.includes('close') || lower.includes('beside'));
+
+      // Build explicit target list (either named zones or all mentioned zone types)
+      const targetSpecs: { zone?: ZoneSpec; zType: ZoneType }[] =
+        activeNamedZones.length > 0
+          ? activeNamedZones.map((z) => ({ zone: z, zType: z.type }))
+          : isSingleRelativePlacement
+          ? [
+              {
+                zone:
+                  findZoneMatch(design, {
+                    targetZoneType: activeZoneTypes[0],
+                    targetModuleId: modRefs[0]?.id,
+                  }) ?? design.zones.find((z) => z.type === activeZoneTypes[0]),
+                zType: activeZoneTypes[0],
+              },
+            ]
+          : activeZoneTypes.map((zt) => ({
+              zone:
+                findZoneMatch(design, {
+                  targetZoneType: zt,
+                  targetModuleId: modRefs[0]?.id,
+                }) ?? design.zones.find((z) => z.type === zt),
+              zType: zt,
+            }));
+
+      // Avoid double-expanding carry-forward zones when a split ", resize" clause follows an explicit "fix" clause without new dims
+      const isBareTrailingResize =
+        zoneTypes.length === 0 &&
+        namedZones.length === 0 &&
+        lower.trim() === 'resize' &&
+        lastClauseUpdatedMeetReq;
+      if (isBareTrailingResize) {
+        continue;
       }
-      if (dimsMatch) {
-        patch.length = Number(dimsMatch[1]);
-        patch.width = Number(dimsMatch[2]);
-        if (dimsMatch[3]) patch.height = Number(dimsMatch[3]);
-      } else {
-        if (lenOnlyMatch) patch.length = Number(lenOnlyMatch[1]);
-        if (widOnlyMatch) patch.width = Number(widOnlyMatch[1]);
-        if (heiOnlyMatch) patch.height = Number(heiOnlyMatch[1]);
-        if (
-          /\b(?:requirement|minimum|required|fix|undersized|too small|enough|meet)\b/.test(lower)
-        ) {
-          patch.meetRequirement = true;
-        } else if (lower.includes('bigger') || lower.includes('larger') || lower.includes('expand') || lower.includes('increase')) {
-          patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
-          patch.width = Number(((existing?.width ?? 2.2) + 0.4).toFixed(2));
-        } else if (lower.includes('longer') || lower.includes('lengthen')) {
-          patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
-        } else if (lower.includes('wider') || lower.includes('widen')) {
-          patch.width = Number(((existing?.width ?? 2.2) + 0.5).toFixed(2));
-        } else if (lower.includes('taller')) {
-          patch.height = Number(Math.min(4.2, (existing?.height ?? 2.2) + 0.3).toFixed(2));
-        } else if (lower.includes('shorter')) {
-          patch.height = Number(Math.max(1.6, (existing?.height ?? 2.2) - 0.3).toFixed(2));
-        } else if (lower.includes('smaller') || lower.includes('shrink')) {
-          patch.length = Number(Math.max(1.4, (existing?.length ?? 2.6) - 0.5).toFixed(2));
+
+      const updatedLabels: string[] = [];
+      let clauseSetMeetReq = false;
+      const usableFrac = design.ruleProfile.thresholds.usableVolumeFraction;
+
+      for (const spec of targetSpecs) {
+        const existing = spec.zone;
+        const zType = spec.zType;
+        const patch: Record<string, unknown> = {};
+        if (modRefs[0]) patch.targetModuleId = modRefs[0].id;
+        if (lower.includes('rotate')) {
+          patch.rotationDeg = (((existing?.rotationDeg ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+        }
+        if (dimsMatch) {
+          patch.length = Number(dimsMatch[1]);
+          patch.width = Number(dimsMatch[2]);
+          if (dimsMatch[3]) patch.height = Number(dimsMatch[3]);
+        } else {
+          if (lenOnlyMatch) patch.length = Number(lenOnlyMatch[1]);
+          if (widOnlyMatch) patch.width = Number(widOnlyMatch[1]);
+          if (heiOnlyMatch) patch.height = Number(heiOnlyMatch[1]);
+          if (/\b(?:requirement|minimum|required|fix|undersized|too small|enough|meet)\b/.test(lower)) {
+            patch.meetRequirement = true;
+            clauseSetMeetReq = true;
+          } else if (/\bresize\b/.test(lower) && !lenOnlyMatch && !widOnlyMatch && !heiOnlyMatch) {
+            const minReq = getZoneMinimumRequirements(
+              zType,
+              Math.max(1, design.mission.crewSize),
+              Math.max(7, design.mission.durationDays),
+              usableFrac
+            );
+            if (!existing || !auditZoneDimensions(existing, minReq, usableFrac).valid) {
+              patch.meetRequirement = true;
+              clauseSetMeetReq = true;
+            } else {
+              patch.length = Number((existing.length + 0.5).toFixed(2));
+              patch.width = Number((existing.width + 0.3).toFixed(2));
+            }
+          } else if (lower.includes('bigger') || lower.includes('larger') || lower.includes('expand') || lower.includes('increase')) {
+            patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
+            patch.width = Number(((existing?.width ?? 2.2) + 0.4).toFixed(2));
+          } else if (lower.includes('longer') || lower.includes('lengthen')) {
+            patch.length = Number(((existing?.length ?? 2.6) + 0.8).toFixed(2));
+          } else if (lower.includes('wider') || lower.includes('widen')) {
+            patch.width = Number(((existing?.width ?? 2.2) + 0.5).toFixed(2));
+          } else if (lower.includes('taller')) {
+            patch.height = Number(Math.min(4.2, (existing?.height ?? 2.2) + 0.3).toFixed(2));
+          } else if (lower.includes('shorter')) {
+            patch.height = Number(Math.max(1.6, (existing?.height ?? 2.2) - 0.3).toFixed(2));
+          } else if (lower.includes('smaller') || lower.includes('shrink')) {
+            patch.length = Number(Math.max(1.4, (existing?.length ?? 2.6) - 0.5).toFixed(2));
+          }
+        }
+        if (zType === 'sleep' && (lower.includes('stack') || lower.includes('bunk') || lower.includes('bed') || lower.includes('fix'))) {
+          patch.stackedLevels = 2;
+          patch.length = Math.max(existing?.length ?? 2.6, Math.ceil(design.mission.crewSize / 2) * 1.3);
+          patch.width = Math.max(existing?.width ?? 2.0, 2.1);
+        }
+        if (explicitX) patch.x = Number(explicitX[1]);
+        if (explicitZ) patch.z = Number(explicitZ[1]);
+        if (distMatch) {
+          const amt = Number(distMatch[1]);
+          const dStr = distMatch[2];
+          if (dStr === 'left' || dStr === 'west') patch.dx = -amt;
+          else if (dStr === 'right' || dStr === 'east') patch.dx = amt;
+          else if (dStr === 'front' || dStr === 'south' || dStr === 'down') patch.dz = amt;
+          else if (dStr === 'back' || dStr === 'north' || dStr === 'up' || dStr === 'above') patch.dz = -amt;
+        } else if (dir) {
+          patch.moveDirection = dir;
+        }
+        if (isSingleRelativePlacement) {
+          if (lower.includes('away') || lower.includes('far') || lower.includes('separate')) {
+            patch.awayFromZoneType = activeZoneTypes[1];
+          } else if (lower.includes('near') || lower.includes('next') || lower.includes('close') || lower.includes('beside')) {
+            patch.nearZoneType = activeZoneTypes[1];
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          actions.push({
+            type: 'update_zone',
+            ...(existing ? { targetZoneId: existing.id, targetZoneName: existing.name } : {}),
+            targetZoneType: zType,
+            ...(modRefs[0] ? { targetModuleId: modRefs[0].id } : {}),
+            patch,
+          });
+          updatedLabels.push(existing?.name ?? ZONE_CATALOG[zType].shortLabel);
         }
       }
-      if (zType === 'sleep' && (lower.includes('stack') || lower.includes('bunk') || lower.includes('bed') || lower.includes('fix'))) {
-        patch.stackedLevels = 2;
-        patch.length = Math.max(existing?.length ?? 2.6, Math.ceil(design.mission.crewSize / 2) * 1.3);
-        patch.width = Math.max(existing?.width ?? 2.0, 2.1);
-      }
-      if (explicitX) patch.x = Number(explicitX[1]);
-      if (explicitZ) patch.z = Number(explicitZ[1]);
-      if (distMatch) {
-        const amt = Number(distMatch[1]);
-        const dStr = distMatch[2];
-        if (dStr === 'left' || dStr === 'west') patch.dx = -amt;
-        else if (dStr === 'right' || dStr === 'east') patch.dx = amt;
-        else if (dStr === 'front' || dStr === 'south' || dStr === 'down') patch.dz = amt;
-        else if (dStr === 'back' || dStr === 'north' || dStr === 'up' || dStr === 'above') patch.dz = -amt;
-      } else if (dir) {
-        patch.moveDirection = dir;
-      }
-      if (activeZoneTypes.length >= 2) {
-        if (lower.includes('away') || lower.includes('far') || lower.includes('separate')) {
-          patch.awayFromZoneType = activeZoneTypes[1];
-        } else if (lower.includes('near') || lower.includes('next') || lower.includes('close') || lower.includes('beside')) {
-          patch.nearZoneType = activeZoneTypes[1];
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        actions.push({ type: 'update_zone', targetZoneType: zType, patch });
-        replies.push(`Updated ${ZONE_CATALOG[zType].shortLabel}`);
+      lastClauseUpdatedMeetReq = clauseSetMeetReq;
+      if (updatedLabels.length > 0) {
+        replies.push(`Updated ${updatedLabels.join(' and ')}`);
         continue;
       }
     }
@@ -3108,15 +3382,58 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
           executedDescriptions.push(`Swapped ${zoneA.name} and ${zoneB.name}`);
       }
     } else if (action.type === 'update_zone') {
+      const rawPatch: Record<string, unknown> =
+        action.patch && typeof action.patch === 'object'
+          ? { ...(action.patch as Record<string, unknown>) }
+          : {};
+      const topPatchFields = [
+        'name',
+        'length',
+        'width',
+        'height',
+        'meetRequirement',
+        'rotationDeg',
+        'locked',
+        'targetModuleId',
+        'targetModuleName',
+        'moveDirection',
+        'x',
+        'z',
+        'dx',
+        'dz',
+        'nearZoneType',
+        'awayFromZoneType',
+        'stackedLevels',
+        'workstations',
+        'exerciseStations',
+        'hygieneUnits',
+        'medicalPositions',
+        'supportedCrewRating',
+        'powerOutputKw',
+      ];
+      for (const f of topPatchFields) {
+        if (action[f] !== undefined && rawPatch[f] === undefined) {
+          rawPatch[f] = action[f];
+        }
+      }
+      const patch = rawPatch;
+
+      const isPureModuleMove =
+        (patch.targetModuleId !== undefined || patch.targetModuleName !== undefined) &&
+        patch.length === undefined &&
+        patch.width === undefined &&
+        patch.height === undefined &&
+        patch.meetRequirement !== true &&
+        action.targetModuleId === undefined &&
+        action.targetModuleName === undefined;
+
       const target = findZoneMatch(workingDesign, {
         targetZoneId: action.targetZoneId,
         targetZoneType: action.targetZoneType,
         targetZoneName: action.targetZoneName,
+        targetModuleId: action.targetModuleId ?? (!isPureModuleMove ? patch.targetModuleId : undefined),
+        targetModuleName: action.targetModuleName ?? (!isPureModuleMove ? patch.targetModuleName : undefined),
       });
-      const patch =
-        action.patch && typeof action.patch === 'object'
-          ? (action.patch as Record<string, unknown>)
-          : {};
 
       if (!target) {
         const zType = normalizeZoneType(action.targetZoneType ?? action.targetZoneName);
@@ -3203,15 +3520,14 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
       if (patch.meetRequirement === true) {
         const crew = Math.max(1, workingDesign.mission.crewSize);
         const days = Math.max(7, workingDesign.mission.durationDays);
-        const minReq = getZoneMinimumRequirements(updated.type, crew, days);
+        const usableFrac = workingDesign.ruleProfile.thresholds.usableVolumeFraction;
+        const minReq = getZoneMinimumRequirements(updated.type, crew, days, usableFrac);
         const modEnv = targetMod ? getModuleUsableEnvelope(targetMod) : null;
         const capH = modEnv ? Math.max(1.8, modEnv.maxHeight) : 2.6;
-        updated.height = Number(Math.min(capH, Math.max(updated.height, 2.25)).toFixed(2));
-        const reqArea = Math.max(minReq.minAreaM2 + 0.3, (minReq.minVolumeM3 + 0.5) / updated.height);
-        if (updated.length * updated.width + 0.05 < reqArea) {
-          updated.width = Number(Math.max(updated.width, Math.min(2.4, Math.sqrt(reqArea * 0.72))).toFixed(2));
-          updated.length = Number(Math.max(updated.length, reqArea / updated.width).toFixed(2));
-        }
+        updated.height = Number(Math.min(capH, Math.max(updated.height, minReq.minHeightM, 2.25)).toFixed(2));
+        const reqArea = Math.max(minReq.minAreaM2 + 0.3, (minReq.minVolumeM3 + 0.4) / (updated.height * usableFrac));
+        updated.width = Number(Math.max(updated.width, minReq.minWidthM, Math.min(2.4, Math.sqrt(reqArea * 0.72))).toFixed(2));
+        updated.length = Number(Math.max(updated.length, minReq.minLengthM, reqArea / updated.width).toFixed(2));
       }
       if (
         patch.rotationDeg === 0 ||
@@ -3322,9 +3638,27 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
             other.moduleId === updated.moduleId &&
             boxesOverlap3D(ub, getZoneLocalBounds3D(other))
         );
-        if (!inside || overlaps) {
-          if (!nudgeConflictingNeighbors(workingDesign, updated)) {
-            const safeSpot = findNearestValidPlacement(
+        const testZonesDesign: HabitatDesign = {
+          ...workingDesign,
+          zones: workingDesign.zones.map((z) => (z.id === updated.id ? updated : z)),
+        };
+        const blocksHatch = detectHatchObstructions(testZonesDesign).some((o) =>
+          o.obstructingZoneIds.includes(updated.id)
+        );
+        const walkCheck = evaluateModuleInteriorConnectivity(testZonesDesign, nextModId);
+        const breaksWalkway = Boolean(walkCheck && !walkCheck.fullyConnected);
+
+        if (!inside || overlaps || blocksHatch || breaksWalkway) {
+          if (blocksHatch || breaksWalkway || !nudgeConflictingNeighbors(workingDesign, updated)) {
+            const safeSpot = findBestPlacementWithScore(
+              workingDesign,
+              nextModId,
+              updated.type,
+              updated.length,
+              updated.width,
+              updated.height,
+              updated.id
+            ) ?? findNearestValidPlacement(
               workingDesign,
               nextModId,
               updated,
@@ -3509,6 +3843,8 @@ export function executeAssistantActions(actions: AssistantAction[]): ExecutionSu
         targetZoneId: action.targetZoneId,
         targetZoneType: action.targetZoneType,
         targetZoneName: action.targetZoneName,
+        targetModuleId: action.targetModuleId,
+        targetModuleName: action.targetModuleName,
       });
       if (!target) continue;
       workingDesign.zones = workingDesign.zones.filter((z) => z.id !== target.id);
