@@ -188,7 +188,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.2;
+    renderer.toneMappingExposure = 0.94;
     renderer.setPixelRatio(isSoftwareGl || compact ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareGl && !compact;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -203,6 +203,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (!compact) {
       const pmrem = new THREE.PMREMGenerator(renderer);
       scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = 0.45;
       pmrem.dispose();
     }
 
@@ -210,7 +211,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       40,
       (container.clientWidth || 960) / (container.clientHeight || 600),
       0.1,
-      450
+      780
     );
     camera.position.set(1.8, 8.6, 19.8);
 
@@ -250,11 +251,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     rimLight.position.set(-16, 8, -14);
     scene.add(rimLight);
 
-    const interiorLight = new THREE.PointLight(0xe0f2fe, 1.45, 42, 1.1);
+    const interiorLight = new THREE.PointLight(0xe0f2fe, 1.05, 42, 1.1);
     interiorLight.position.set(0, 3.0, 6.2);
     scene.add(interiorLight);
 
-    const moduleLight = new THREE.PointLight(0xf8fafc, 1.85, 20, 1.0);
+    const moduleLight = new THREE.PointLight(0xf8fafc, 1.35, 20, 1.0);
     moduleLight.position.set(0, 1.8, 0.4);
     scene.add(moduleLight);
 
@@ -285,9 +286,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     textures.bathTileTex.anisotropy = maxAniso;
     textures.earthTex.anisotropy = maxAniso;
     textures.earthCloudsTex.anisotropy = maxAniso;
-    textures.moonTex.anisotropy = maxAniso;
-    textures.moonNormalTex.anisotropy = maxAniso;
-    textures.moonRoughnessTex.anisotropy = maxAniso;
+    textures.moonTex.anisotropy = Math.min(2, maxAniso);
+    textures.moonNormalTex.anisotropy = Math.min(2, maxAniso);
+    textures.moonRoughnessTex.anisotropy = Math.min(2, maxAniso);
     textures.marsTex.anisotropy = maxAniso;
     textures.marsNormalTex.anisotropy = maxAniso;
     textures.marsRoughnessTex.anisotropy = maxAniso;
@@ -930,14 +931,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
+    let resizeRafId = 0;
+    let lastObsW = 0;
+    let lastObsH = 0;
     const resizeObs = new ResizeObserver(() => {
-      if (!container || disposed) return;
-      const w = container.clientWidth || 960;
-      const h = container.clientHeight || 600;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      requestRender();
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (!container || disposed) return;
+        const w = container.clientWidth || 960;
+        const h = container.clientHeight || 600;
+        if (w === lastObsW && h === lastObsH) return;
+        lastObsW = w;
+        lastObsH = h;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+        requestRender();
+      });
     });
     resizeObs.observe(container);
 
@@ -967,6 +978,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       clearTimeout(frameId);
       resizeObs.disconnect();
       controls.removeEventListener('change', requestRender);
@@ -1136,42 +1148,42 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const env = design.mission.environment;
     if (env === 'orbit') {
       scene.fog = null;
-      hemiLight.color.setHex(0xdbeafe);
-      hemiLight.groundColor.setHex(0x0f172a);
-      hemiLight.intensity = compact ? 1.25 : 0.95;
+      hemiLight.color.setHex(0xcbdcf5);
+      hemiLight.groundColor.setHex(0x0a101d);
+      hemiLight.intensity = compact ? 0.78 : 0.44;
       keyLight.color.setHex(0xfff6ea);
-      keyLight.intensity = 2.35;
+      keyLight.intensity = 2.05;
       keyLight.position.set(18, 22, 16);
       rimLight.color.setHex(0x38bdf8);
-      rimLight.intensity = 1.25;
+      rimLight.intensity = 0.82;
       rimLight.position.set(-16, 8, -14);
       controls.minPolarAngle = propsRef.current.insideMode ? 0.2 : 0;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.82 : Math.PI;
       buildOrbitalBackdropScene(envRoot, textures);
     } else if (env === 'mars') {
-      scene.fog = new THREE.FogExp2(0xcba37c, 0.0041);
-      hemiLight.color.setHex(0xebd2b5);
-      hemiLight.groundColor.setHex(0x914c2c);
-      hemiLight.intensity = compact ? 1.38 : 1.18;
-      keyLight.color.setHex(0xffe5c4);
-      keyLight.intensity = 2.65;
+      scene.fog = new THREE.FogExp2(0x472d21, 0.0045);
+      hemiLight.color.setHex(0xa38973);
+      hemiLight.groundColor.setHex(0x2a160e);
+      hemiLight.intensity = compact ? 0.56 : 0.34;
+      keyLight.color.setHex(0xffe6ca);
+      keyLight.intensity = 1.85;
       keyLight.position.set(-22, 13, -36);
-      rimLight.color.setHex(0xf0b27a);
-      rimLight.intensity = 0.85;
+      rimLight.color.setHex(0xc98a5b);
+      rimLight.intensity = 0.42;
       rimLight.position.set(18, 10, 16);
       controls.minPolarAngle = 0.12;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
       buildSurfaceEnvironment(envRoot, env, textures);
     } else {
       scene.fog = null;
-      hemiLight.color.setHex(0x8fa3bf);
-      hemiLight.groundColor.setHex(0x06080c);
-      hemiLight.intensity = compact ? 0.72 : 0.36;
-      keyLight.color.setHex(0xffffff);
-      keyLight.intensity = 3.15;
+      hemiLight.color.setHex(0x7a8ca6);
+      hemiLight.groundColor.setHex(0x04060a);
+      hemiLight.intensity = compact ? 0.46 : 0.22;
+      keyLight.color.setHex(0xf1f5f9);
+      keyLight.intensity = 1.65;
       keyLight.position.set(-28, 13, -24);
       rimLight.color.setHex(0x60a5fa);
-      rimLight.intensity = 0.55;
+      rimLight.intensity = 0.34;
       rimLight.position.set(-18, 18, -32);
       controls.minPolarAngle = 0.12;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;

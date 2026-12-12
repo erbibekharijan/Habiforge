@@ -755,45 +755,36 @@ function getMoonPixelAssets(): MoonPixelAssets {
       const u = x / size;
       const idx = y * size + x;
 
-      const macro = tileFbm(u, v, 4, 5, 1972);
-      const mid = tileFbm(u, v, 14, 3, 89);
-      const grit = tileValueNoise(u, v, 112, 241);
-      const micro = tileValueNoise(u, v, 256, 509);
-      const pebbleSeed = hash2D(x, y, size, 1969);
-      const isBasalt = pebbleSeed > 0.966;
-      const isAnorthosite = pebbleSeed < 0.036;
+      const macro = tileFbm(u, v, 4, 4, 1972);
+      const mid = tileFbm(u, v, 9, 3, 89);
+      const grit = tileValueNoise(u, v, 36, 241);
 
       let h =
-        0.34 +
-        macro * 0.26 +
+        0.36 +
+        macro * 0.28 +
         mid * 0.16 +
-        grit * 0.1 +
-        micro * 0.04 +
+        grit * 0.06 +
         craterDelta[idx];
-      if (isBasalt) h += 0.14;
       h = Math.max(0, Math.min(1, h));
       heightField[idx] = h;
 
-      // Airless neutral powdery anorthosite grey palette
+      // Soft, dusty charcoal-slate lunar regolith palette (smooth & slightly diffused)
       let lum =
-        104 +
-        macro * 38 +
-        mid * 20 +
-        (grit - 0.5) * 28 +
-        (micro - 0.5) * 14 +
-        ejectaMask[idx] * 28 +
-        craterDelta[idx] * 42;
-      if (isBasalt) lum = 54 + micro * 22;
-      else if (isAnorthosite) lum = Math.min(225, lum + 34);
-      lum = Math.max(24, Math.min(228, Math.round(lum)));
+        54 +
+        macro * 22 +
+        mid * 13 +
+        (grit - 0.5) * 10 +
+        ejectaMask[idx] * 14 +
+        craterDelta[idx] * 26;
+      lum = Math.max(18, Math.min(136, Math.round(lum)));
 
       const p4 = idx * 4;
       px[p4] = lum;
       px[p4 + 1] = lum;
-      px[p4 + 2] = Math.min(232, lum + 2);
+      px[p4 + 2] = Math.min(140, lum + 2);
       px[p4 + 3] = 255;
 
-      const rough = isBasalt ? 0.78 : Math.max(0.84, Math.min(0.99, 0.97 - (grit - 0.5) * 0.08));
+      const rough = Math.max(0.88, Math.min(0.99, 0.97 - (grit - 0.5) * 0.05));
       const rByte = Math.round(rough * 255);
       roughnessData[p4] = rByte;
       roughnessData[p4 + 1] = rByte;
@@ -802,14 +793,50 @@ function getMoonPixelAssets(): MoonPixelAssets {
     }
   }
 
-  ctx.putImageData(img, 0, 0);
+  // Periodic 2-pass separable box blur on heightField for soft powdery crater edges
+  const tempH = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    for (let x = 0; x < size; x++) {
+      let sum = 0;
+      for (let k = -2; k <= 2; k++) {
+        sum += heightField[row + ((x + k + size) % size)];
+      }
+      tempH[row + x] = sum / 5;
+    }
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let sum = 0;
+      for (let k = -2; k <= 2; k++) {
+        sum += tempH[((y + k + size) % size) * size + x];
+      }
+      heightField[y * size + x] = sum / 5;
+    }
+  }
+
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = size;
+  rawCanvas.height = size;
+  rawCanvas.getContext('2d')!.putImageData(img, 0, 0);
+
+  // Seamless 3x3 wrapped Gaussian blur on albedo so Moon surface reads softly out-of-focus
+  ctx.save();
+  ctx.filter = 'blur(3.2px)';
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      ctx.drawImage(rawCanvas, ox * size, oy * size);
+    }
+  }
+  ctx.restore();
+
   cachedMoonPixelAssets = { albedoCanvas: c, heightField, roughnessData, size };
   return cachedMoonPixelAssets;
 }
 
 function createMoonNormalTexture(): THREE.DataTexture {
   const assets = getMoonPixelAssets();
-  return buildNormalDataTextureFromHeight(assets.heightField, assets.size, 4.1);
+  return buildNormalDataTextureFromHeight(assets.heightField, assets.size, 1.35);
 }
 
 function createMoonRoughnessTexture(): THREE.DataTexture {
@@ -880,89 +907,108 @@ export function createStarSpriteTexture(): THREE.CanvasTexture {
 }
 
 export function createEarthTexture(): THREE.CanvasTexture {
-  const canvas = getCachedCanvas('earth_hd', () => {
-    const w = 1024;
-    const h = 512;
+  const canvas = getCachedCanvas('earth_hd_v2', () => {
+    const w = 512;
+    const h = 256;
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(w, h);
+    const px = img.data;
 
-    // Deep ocean gradient
-    const ocean = ctx.createLinearGradient(0, 0, 0, h);
-    ocean.addColorStop(0, '#c8dff2');
-    ocean.addColorStop(0.1, '#103c73');
-    ocean.addColorStop(0.5, '#0a2d5c');
-    ocean.addColorStop(0.9, '#103c73');
-    ocean.addColorStop(1, '#dcebf7');
-    ctx.fillStyle = ocean;
-    ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      const lat = (v - 0.5) * Math.PI; // -pi/2 .. +pi/2
+      const absLat = Math.abs(v - 0.5) * 2.0; // 0 equator .. 1 poles
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
 
-    // Continental landmasses
-    const blobs = [
-      { x: 220, y: 170, rx: 95, ry: 58, col: '#2d5c3b' },
-      { x: 270, y: 295, rx: 52, ry: 78, col: '#356643' },
-      { x: 520, y: 155, rx: 78, ry: 48, col: '#3b6a47' },
-      { x: 540, y: 255, rx: 64, ry: 82, col: '#84744e' },
-      { x: 685, y: 175, rx: 120, ry: 68, col: '#3a6646' },
-      { x: 760, y: 315, rx: 54, ry: 36, col: '#8a6245' },
-    ];
-    for (const b of blobs) {
-      ctx.fillStyle = b.col;
-      ctx.beginPath();
-      ctx.ellipse(b.x, b.y, b.rx, b.ry, 0.18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(134, 118, 86, 0.35)';
-      ctx.beginPath();
-      ctx.ellipse(b.x + 12, b.y - 6, b.rx * 0.55, b.ry * 0.45, -0.2, 0, Math.PI * 2);
-      ctx.fill();
+        // Multi-scale fractal continents + coastal detail
+        const warpU = u + (tileFbm(u, v, 3, 3, 101) - 0.5) * 0.16;
+        const warpV = v + (tileFbm(u, v, 3, 3, 211) - 0.5) * 0.14;
+        const cont = tileFbm(warpU, warpV, 2, 5, 42);
+        const detail = tileFbm(u, v, 8, 4, 313);
+        const elevation = cont * 0.78 + detail * 0.22;
+
+        const polarIce = absLat + (detail - 0.5) * 0.16 > 0.84;
+        const seaLevel = 0.525;
+        let r = 10;
+        let g = 42;
+        let b = 92;
+
+        if (polarIce) {
+          r = 218;
+          g = 228;
+          b = 238;
+        } else if (elevation > seaLevel) {
+          const landH = (elevation - seaLevel) / (1 - seaLevel);
+          const arid = Math.max(0, Math.min(1, 1.0 - Math.abs(absLat - 0.28) * 3.2)) * tileFbm(u, v, 4, 3, 509);
+          const mountain = Math.max(0, Math.min(1, (landH - 0.42) * 2.4));
+
+          // Forest green -> arid ochre desert -> alpine brown/grey
+          r = 44 + arid * 108 + mountain * 58 + (detail - 0.5) * 22;
+          g = 78 + arid * 56 + mountain * 44 + (detail - 0.5) * 18;
+          b = 46 + arid * 28 + mountain * 42 + (detail - 0.5) * 14;
+          if (landH > 0.74) {
+            r = 186;
+            g = 194;
+            b = 202;
+          }
+        } else {
+          // Deep abyssal blue -> turquoise continental shelf
+          const shelf = Math.max(0, Math.min(1, (elevation - (seaLevel - 0.08)) / 0.08));
+          const oceanVar = (detail - 0.5) * 10;
+          r = 9 + shelf * 18 + oceanVar * 0.4;
+          g = 36 + shelf * 58 + oceanVar * 0.8;
+          b = 88 + shelf * 64 + oceanVar;
+        }
+
+        const idx = (y * w + x) * 4;
+        px[idx] = Math.max(0, Math.min(255, Math.round(r * Math.cos(lat * 0.12))));
+        px[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        px[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        px[idx + 3] = 255;
+      }
     }
 
-    // Swirling atmospheric cloud bands (kept balanced so zero glare)
-    for (let i = 0; i < 42; i++) {
-      const cx = (i * 173) % w;
-      const cy = 48 + ((i * 89) % (h - 96));
-      const cw = 70 + (i % 6) * 26;
-      const ch = 8 + (i % 4) * 5;
-      ctx.fillStyle = `rgba(241, 245, 249, ${0.18 + (i % 4) * 0.08})`;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, cw, ch, ((i % 5) - 2) * 0.08, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.putImageData(img, 0, 0);
     return c;
   });
-  return wrapCanvasTexture(canvas, { srgb: true });
+  return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
 }
 
 export function createEarthCloudsTexture(): THREE.CanvasTexture {
-  const canvas = getCachedCanvas('earth_clouds_hd', () => {
-    const w = 1024;
-    const h = 512;
+  const canvas = getCachedCanvas('earth_clouds_hd_v2', () => {
+    const w = 512;
+    const h = 256;
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d')!;
-    ctx.clearRect(0, 0, w, h);
+    const img = ctx.createImageData(w, h);
+    const px = img.data;
 
-    for (let i = 0; i < 110; i++) {
-      const cx = (i * 197 + 40) % w;
-      const cy = 36 + ((i * 83) % (h - 72));
-      const cw = 48 + (i % 7) * 28;
-      const ch = 10 + (i % 4) * 6;
-      const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, cw);
-      grad.addColorStop(0, `rgba(248, 250, 252, ${0.42 + (i % 3) * 0.12})`);
-      grad.addColorStop(0.6, 'rgba(226, 232, 240, 0.16)');
-      grad.addColorStop(1, 'rgba(226, 232, 240, 0)');
-      ctx.fillStyle = grad;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(((i % 7) - 3) * 0.11);
-      ctx.scale(1, ch / cw);
-      ctx.beginPath();
-      ctx.arc(0, 0, cw, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        // Domain-warped cyclonic trade-wind cloud streaks
+        const swirl = tileFbm(u, v, 3, 3, 701) - 0.5;
+        const wisp = tileFbm(u + swirl * 0.24, v + swirl * 0.12, 6, 4, 823);
+        const fine = tileFbm(u * 1.5 - swirl * 0.1, v, 14, 3, 947);
+        const density = Math.max(0, Math.min(1, (wisp * 0.72 + fine * 0.28 - 0.46) * 2.45));
+        const alpha = Math.round(Math.pow(density, 1.25) * 238);
+
+        const idx = (y * w + x) * 4;
+        px[idx] = 244;
+        px[idx + 1] = 248;
+        px[idx + 2] = 252;
+        px[idx + 3] = alpha;
+      }
     }
+
+    ctx.putImageData(img, 0, 0);
     return c;
   });
   return wrapCanvasTexture(canvas, { repeat: true, srgb: true });
@@ -1099,11 +1145,13 @@ export function createSceneTexturePack(onAssetLoaded?: () => void): SceneTexture
 function addRichStarfield(
   envRoot: THREE.Group,
   textures: SceneTexturePack,
-  opts: { hemisphereOnly?: boolean; density?: number; brightness?: number } = {}
+  opts: { hemisphereOnly?: boolean; density?: number; brightness?: number; minRadius?: number } = {}
 ) {
   const hemisphereOnly = opts.hemisphereOnly ?? false;
   const starCount = opts.density ?? 1250;
   const brightness = opts.brightness ?? 1.0;
+  const minRadius = opts.minRadius ?? 108;
+  const radiusScale = minRadius / 108;
 
   // Fine background stars + brighter hero stars
   const starPos = new Float32Array(starCount * 3);
@@ -1114,7 +1162,7 @@ function addRichStarfield(
   const c = new THREE.Color();
 
   for (let i = 0; i < starCount; i++) {
-    const r = 108 + (i % 52);
+    const r = minRadius + (i % 52) * radiusScale;
     const theta = (i * 137.508 * Math.PI) / 180;
     const phi = hemisphereOnly
       ? Math.acos(1 - ((i + 0.5) / starCount) * 0.9)
@@ -1135,9 +1183,9 @@ function addRichStarfield(
     starCol[i * 3 + 2] = c.b;
 
     if (i < heroCount) {
-      heroPos[i * 3] = px * 0.94;
-      heroPos[i * 3 + 1] = py * 0.94;
-      heroPos[i * 3 + 2] = pz * 0.94;
+      heroPos[i * 3] = px * 0.96;
+      heroPos[i * 3 + 1] = py * 0.96;
+      heroPos[i * 3 + 2] = pz * 0.96;
       heroCol[i * 3] = c.r;
       heroCol[i * 3 + 1] = c.g;
       heroCol[i * 3 + 2] = c.b;
@@ -1152,7 +1200,7 @@ function addRichStarfield(
       starGeo,
       new THREE.PointsMaterial({
         map: textures.starSpriteTex,
-        size: 1.05,
+        size: 1.05 * radiusScale,
         vertexColors: true,
         sizeAttenuation: true,
         transparent: true,
@@ -1171,11 +1219,11 @@ function addRichStarfield(
       heroGeo,
       new THREE.PointsMaterial({
         map: textures.starSpriteTex,
-        size: 2.35,
+        size: 1.65 * radiusScale,
         vertexColors: true,
         sizeAttenuation: true,
         transparent: true,
-        opacity: 0.92 * brightness,
+        opacity: 0.68 * brightness,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       })
@@ -1188,8 +1236,8 @@ function addRichStarfield(
   const bandCol = new Float32Array(bandCount * 3);
   for (let i = 0; i < bandCount; i++) {
     const a = (i / bandCount) * Math.PI * 2;
-    const spread = (((i * 73) % 100) / 100 - 0.5) * 28;
-    const r = 135;
+    const spread = (((i * 73) % 100) / 100 - 0.5) * 28 * radiusScale;
+    const r = 135 * radiusScale;
     const x = Math.cos(a) * r;
     const yRaw = Math.sin(a) * r * 0.48 + spread;
     const y = hemisphereOnly ? Math.abs(yRaw) + 8 : yRaw;
@@ -1211,11 +1259,11 @@ function addRichStarfield(
       bandGeo,
       new THREE.PointsMaterial({
         map: textures.starSpriteTex,
-        size: 6.2,
+        size: 5.4 * radiusScale,
         vertexColors: true,
         sizeAttenuation: true,
         transparent: true,
-        opacity: 0.12 * brightness,
+        opacity: 0.055 * brightness,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       })
@@ -1223,12 +1271,19 @@ function addRichStarfield(
   );
 }
 
-function createAtmosphereShaderMat(limbHex: number, power = 3.2, intensity = 0.72) {
+function createAtmosphereShaderMat(
+  limbHex: number,
+  power = 3.2,
+  intensity = 0.72,
+  sunDir?: THREE.Vector3
+) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(limbHex) },
       uPower: { value: power },
       uIntensity: { value: intensity },
+      uSunDir: { value: sunDir ? sunDir.clone().normalize() : new THREE.Vector3(0, 1, 0) },
+      uUseSunMask: { value: sunDir ? 1.0 : 0.0 },
     },
     vertexShader: `
       varying vec3 vNormalWorld;
@@ -1244,11 +1299,15 @@ function createAtmosphereShaderMat(limbHex: number, power = 3.2, intensity = 0.7
       uniform vec3 uColor;
       uniform float uPower;
       uniform float uIntensity;
+      uniform vec3 uSunDir;
+      uniform float uUseSunMask;
       varying vec3 vNormalWorld;
       varying vec3 vViewDir;
       void main() {
-        float rim = pow(clamp(1.0 - max(0.0, dot(vNormalWorld, vViewDir)), 0.0, 1.0), uPower);
-        gl_FragColor = vec4(uColor, rim * uIntensity);
+        vec3 n = normalize(vNormalWorld);
+        float rim = pow(clamp(1.0 - max(0.0, dot(n, normalize(vViewDir))), 0.0, 1.0), uPower);
+        float sunMask = mix(1.0, smoothstep(-0.18, 0.38, dot(n, uSunDir)), uUseSunMask);
+        gl_FragColor = vec4(uColor, rim * uIntensity * sunMask);
       }
     `,
     transparent: true,
@@ -1301,16 +1360,16 @@ export function buildOrbitalBackdropScene(
 ): void {
   const skyDome = new THREE.Mesh(
     new THREE.SphereGeometry(220, 32, 24),
-    createSkyDomeShader(0x020611, 0x050d20, 0x091630)
+    createSkyDomeShader(0x010308, 0x030712, 0x050b18)
   );
   bgRoot.add(skyDome);
 
-  addRichStarfield(bgRoot, textures, { hemisphereOnly: false, density: 1350, brightness: 0.92 });
+  addRichStarfield(bgRoot, textures, { hemisphereOnly: false, density: 1200, brightness: 0.48 });
 }
 
 export function buildOrbitalEnvironment(envRoot: THREE.Group, textures: SceneTexturePack) {
   // Subtle crisp orbital space dust/distant stars (planet itself is rendered in blurred bgScene)
-  addRichStarfield(envRoot, textures, { hemisphereOnly: false, density: 420, brightness: 0.45 });
+  addRichStarfield(envRoot, textures, { hemisphereOnly: false, density: 380, brightness: 0.32 });
 }
 
 const SURFACE_CRATERS = [
@@ -1470,19 +1529,19 @@ function createOutpostSharedMats(
     amberEmissive: new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.5,
+      emissiveIntensity: 1.0,
       roughness: 0.25,
     }),
     cyanEmissive: new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x0ea5e9,
-      emissiveIntensity: 1.25,
+      emissiveIntensity: 0.85,
       roughness: 0.2,
     }),
     lampEmissive: new THREE.MeshStandardMaterial({
       color: 0xfffbeb,
       emissive: 0xffe4b5,
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 0.8,
       roughness: 0.15,
     }),
     ceramicInsulatorMat: new THREE.MeshStandardMaterial({
@@ -1499,9 +1558,10 @@ function createOutpostSharedMats(
       map: textures.concreteTex,
       normalMap: textures.concreteNormalTex,
       normalScale: new THREE.Vector2(0.85, 0.85),
-      color: env === 'mars' ? 0x996b54 : 0x64748b,
-      roughness: 0.9,
-      metalness: 0.08,
+      color: env === 'mars' ? 0x4d3a30 : 0x4b5563,
+      roughness: 0.92,
+      metalness: 0.06,
+      envMapIntensity: env === 'mars' ? 0.22 : 0.45,
     }),
   };
 }
@@ -1712,7 +1772,7 @@ function buildLightTorchTower(
   const beamMat = new THREE.MeshBasicMaterial({
     color: 0xffe8bd,
     transparent: true,
-    opacity: 0.075,
+    opacity: 0.025,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
@@ -1738,7 +1798,7 @@ function buildLightTorchTower(
   }
 
   if (withPointLight) {
-    const torchLight = new THREE.PointLight(0xffdfb0, 2.6, 15, 1.5);
+    const torchLight = new THREE.PointLight(0xffdfb0, 0.55, 11, 1.6);
     torchLight.position.set(0, 4.15, 0.85);
     g.add(torchLight);
   }
@@ -2306,9 +2366,9 @@ function buildISRUPlant(
 function createMarsAtmosphericSkyShader(sunDir: THREE.Vector3): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTop: { value: new THREE.Color(0x88674e) },
-      uMid: { value: new THREE.Color(0xc19873) },
-      uHorizon: { value: new THREE.Color(0xe2be98) },
+      uTop: { value: new THREE.Color(0x1a1312) },
+      uMid: { value: new THREE.Color(0x34231b) },
+      uHorizon: { value: new THREE.Color(0x523424) },
       uSunDir: { value: sunDir.clone().normalize() },
     },
     vertexShader: `
@@ -2332,15 +2392,19 @@ function createMarsAtmosphericSkyShader(sunDir: THREE.Vector3): THREE.ShaderMate
         vec3 col = mix(uHorizon, uMid, t1);
         col = mix(col, uTop, t2);
 
-        // Mie forward-scattering golden dust aureole around low Martian sun
+        // Soft Mie forward-scattering dust aureole around low Martian sun
         float sunCos = max(0.0, dot(dir, uSunDir));
-        float mieWide = pow(sunCos, 6.0) * 0.22;
-        float mieTight = pow(sunCos, 48.0) * 0.36;
-        col += vec3(1.0, 0.86, 0.66) * (mieWide + mieTight);
+        float mieWide = pow(sunCos, 6.0) * 0.06;
+        float mieTight = pow(sunCos, 48.0) * 0.1;
+        col += vec3(0.92, 0.72, 0.50) * (mieWide + mieTight);
+
+        // Minimal atmospheric horizon glow band so foreground habitat silhouette reads cleanly
+        float horizonGlow = exp(-pow((h - 0.03) / 0.11, 2.0)) * 0.11;
+        col += vec3(0.86, 0.48, 0.28) * horizonGlow;
 
         // High-altitude faint dusty cirrus wisps
         float wisp = sin(dir.x * 18.0 + dir.z * 9.0) * cos(dir.z * 14.0 - dir.y * 22.0);
-        col += vec3(0.04, 0.03, 0.02) * wisp * smoothstep(0.08, 0.45, h) * (1.0 - smoothstep(0.45, 0.85, h));
+        col += vec3(0.018, 0.014, 0.01) * wisp * smoothstep(0.08, 0.45, h) * (1.0 - smoothstep(0.45, 0.85, h));
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -2384,13 +2448,13 @@ function buildTerracedMesaGeometry(): THREE.LatheGeometry {
     }
     pos.setXYZ(i, x, y, z);
 
-    // Sedimentary cliff strata vertex colors
+    // Sedimentary cliff strata vertex colors (deepened so distant mesas don't steal focus)
     const strataBand = 0.92 + 0.08 * Math.sin(y * 4.2 + ang * 0.5);
-    if (y < 2.2) c.setHex(0xb87349); // wind-blown talus apron
-    else if (y < 4.4) c.setHex(0x6e3a24); // lower ironstone cliff
-    else if (y < 6.7) c.setHex(0x9a5032); // mid terracotta terrace
-    else if (y < 8.6) c.setHex(0x5b3222); // upper dark caprock
-    else c.setHex(0xc27e52); // flat sun-bleached mesa top
+    if (y < 2.2) c.setHex(0x6b432c); // wind-blown talus apron
+    else if (y < 4.4) c.setHex(0x452417); // lower ironstone cliff
+    else if (y < 6.7) c.setHex(0x5b301e); // mid terracotta terrace
+    else if (y < 8.6) c.setHex(0x381f15); // upper dark caprock
+    else c.setHex(0x724a31); // flat mesa top
     colors[i * 3] = c.r * strataBand;
     colors[i * 3 + 1] = c.g * strataBand;
     colors[i * 3 + 2] = c.b * strataBand;
@@ -2448,7 +2512,7 @@ function buildLunarHillGeometry(): THREE.LatheGeometry {
     }
     pos.setXYZ(i, x, y, z);
 
-    const shade = 0.62 + (y / 8.6) * 0.28 + 0.07 * Math.sin(ang * 3.0 + y);
+    const shade = 0.34 + (y / 8.6) * 0.16 + 0.04 * Math.sin(ang * 3.0 + y);
     c.setRGB(shade, shade, shade * 1.01);
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
@@ -2460,14 +2524,16 @@ function buildLunarHillGeometry(): THREE.LatheGeometry {
   return geo;
 }
 
-function createPhasedEarthMaterial(earthTex: THREE.Texture, cloudsTex: THREE.Texture): THREE.ShaderMaterial {
-  // Light vector tuned for realistic ~68% illuminated gibbous Earth from upper-left
-  const earthSunDir = new THREE.Vector3(-0.74, 0.28, 0.61).normalize();
+function createPhasedEarthMaterial(
+  earthTex: THREE.Texture,
+  cloudsTex: THREE.Texture,
+  earthSunDir: THREE.Vector3
+): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uEarthTex: { value: earthTex },
       uCloudsTex: { value: cloudsTex },
-      uSunDir: { value: earthSunDir },
+      uSunDir: { value: earthSunDir.clone().normalize() },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -2492,18 +2558,26 @@ function createPhasedEarthMaterial(earthTex: THREE.Texture, cloudsTex: THREE.Tex
         vec3 n = normalize(vNormalWorld);
         vec3 v = normalize(vViewDir);
         float ndl = dot(n, uSunDir);
-        float diffuse = smoothstep(-0.08, 0.26, ndl) * (0.28 + 0.85 * max(0.0, ndl));
+        float diffuse = smoothstep(-0.06, 0.24, ndl) * (0.12 + 0.78 * max(0.0, ndl));
 
         vec3 groundCol = texture2D(uEarthTex, vUv).rgb;
-        vec4 cloudSample = texture2D(uCloudsTex, vUv + vec2(0.08, 0.0));
-        vec3 litSurface = mix(groundCol, vec3(0.96, 0.98, 1.0), cloudSample.a * 0.78);
+        vec4 cloudSample = texture2D(uCloudsTex, vUv + vec2(0.06, 0.0));
+        float cloudAlpha = cloudSample.a * 0.82;
+        vec3 litSurface = mix(groundCol, vec3(0.90, 0.94, 0.98), cloudAlpha);
 
-        // Rayleigh atmospheric scattering along sunlit limb & terminator
-        float rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.8);
-        float terminatorBand = exp(-pow(ndl / 0.14, 2.0)) * 0.25;
-        vec3 scatter = vec3(0.28, 0.62, 1.0) * (rim * (0.15 + 0.95 * max(0.0, ndl + 0.12)) + terminatorBand);
+        // Subtle solar glint over cloud-free ocean water
+        float isOcean = smoothstep(0.0, 0.12, groundCol.b - max(groundCol.r, groundCol.g * 0.92));
+        vec3 halfVec = normalize(uSunDir + v);
+        float oceanGlint = pow(max(0.0, dot(n, halfVec)), 36.0) * isOcean * (1.0 - cloudAlpha) * smoothstep(0.0, 0.25, ndl);
 
-        vec3 finalCol = litSurface * (0.012 + diffuse * 1.18) + scatter;
+        // Rayleigh blue limb + warm sunset terminator scatter
+        float rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 3.0);
+        float terminatorBand = exp(-pow(ndl / 0.11, 2.0)) * 0.16;
+        vec3 limbScatter = vec3(0.24, 0.56, 0.96) * rim * (0.04 + 0.72 * max(0.0, ndl + 0.12));
+        vec3 twilight = vec3(0.85, 0.44, 0.22) * terminatorBand;
+
+        // Crisp dark night side so unlit hemisphere melts naturally into pitch-black space
+        vec3 finalCol = litSurface * (0.004 + diffuse * 0.86) + vec3(0.75, 0.85, 1.0) * oceanGlint * 0.28 + limbScatter + twilight;
         gl_FragColor = vec4(finalCol, 1.0);
       }
     `,
@@ -2519,7 +2593,7 @@ export function buildSurfaceEnvironment(
 
   // 1. Sky Dome + Celestial Horizon (Pitch-Black Airless Void on Moon / Dusty Mie Sky on Mars)
   const skyDome = new THREE.Mesh(
-    new THREE.SphereGeometry(235, 36, 24),
+    new THREE.SphereGeometry(380, 36, 24),
     env === 'moon'
       ? createSkyDomeShader(0x000001, 0x000103, 0x010308)
       : createMarsAtmosphericSkyShader(marsSunPos)
@@ -2529,22 +2603,25 @@ export function buildSurfaceEnvironment(
   if (env === 'moon') {
     addRichStarfield(envRoot, textures, {
       hemisphereOnly: true,
-      density: 1650,
-      brightness: 1.08,
+      density: 1350,
+      brightness: 0.45,
+      minRadius: 285,
     });
 
-    // High-contrast Phased Earth (phase ~0.68) suspended in pitch-black space above left lunar crater & hills
+    // High-contrast Phased Earth placed strictly in deep sky beyond lunar terrain & hills
+    const earthSunDir = new THREE.Vector3(-0.74, 0.28, 0.61).normalize();
     const earthInSky = new THREE.Mesh(
-      new THREE.SphereGeometry(7.6, 48, 36),
-      createPhasedEarthMaterial(textures.earthTex, textures.earthCloudsTex)
+      new THREE.SphereGeometry(15.2, 64, 48),
+      createPhasedEarthMaterial(textures.earthTex, textures.earthCloudsTex, earthSunDir)
     );
-    earthInSky.position.set(-24, 24, -88);
-    earthInSky.rotation.y = 1.05;
+    earthInSky.position.set(-64, 43, -245);
+    earthInSky.rotation.y = 1.15;
+    earthInSky.rotation.z = -0.22;
     envRoot.add(earthInSky);
 
     const earthGlow = new THREE.Mesh(
-      new THREE.SphereGeometry(8.05, 36, 28),
-      createAtmosphereShaderMat(0x4ea8ff, 3.6, 0.85)
+      new THREE.SphereGeometry(16.0, 48, 36),
+      createAtmosphereShaderMat(0x4ea8ff, 3.8, 0.46, earthSunDir)
     );
     earthGlow.position.copy(earthInSky.position);
     envRoot.add(earthGlow);
@@ -2553,8 +2630,8 @@ export function buildSurfaceEnvironment(
     const panoramaMat = new THREE.ShaderMaterial({
       uniforms: {
         uTex: { value: textures.marsBackdropTex },
-        uSkyZenith: { value: new THREE.Color(0xb18864) },
-        uHorizonMist: { value: new THREE.Color(0xcfa57e) },
+        uSkyZenith: { value: new THREE.Color(0x241915) },
+        uHorizonMist: { value: new THREE.Color(0x452d20) },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -2570,11 +2647,11 @@ export function buildSurfaceEnvironment(
         varying vec2 vUv;
         void main() {
           vec2 pUv = vec2(vUv.x * 2.0, mix(0.44, 0.94, vUv.y));
-          vec3 texCol = texture2D(uTex, pUv).rgb;
+          vec3 texCol = texture2D(uTex, pUv).rgb * 0.42;
           float botFade = smoothstep(0.0, 0.1, vUv.y);
           float topFade = smoothstep(0.45, 0.92, vUv.y);
           vec3 col = mix(uHorizonMist, texCol, botFade);
-          col = mix(col, uSkyZenith, topFade * 0.55);
+          col = mix(col, uSkyZenith, topFade * 0.62);
           float alpha = (1.0 - smoothstep(0.68, 0.98, vUv.y));
           gl_FragColor = vec4(col, alpha);
         }
@@ -2595,18 +2672,18 @@ export function buildSurfaceEnvironment(
     const phobos = new THREE.Mesh(
       new THREE.SphereGeometry(1.15, 14, 12),
       new THREE.MeshStandardMaterial({
-        color: 0xd9c2ac,
+        color: 0x9c8674,
         roughness: 0.95,
-        emissive: 0x9b7e68,
-        emissiveIntensity: 0.35,
+        emissive: 0x4d3c30,
+        emissiveIntensity: 0.16,
       })
     );
     phobos.position.set(36, 38, -112);
     envRoot.add(phobos);
 
     const martianSun = new THREE.Mesh(
-      new THREE.SphereGeometry(2.1, 16, 16),
-      new THREE.MeshBasicMaterial({ color: 0xfff6e0 })
+      new THREE.SphereGeometry(1.9, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xd4b693 })
     );
     martianSun.position.copy(marsSunPos);
     envRoot.add(martianSun);
@@ -2614,16 +2691,31 @@ export function buildSurfaceEnvironment(
     const sunHaloSprite = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: textures.starSpriteTex,
-        color: 0xffdfa8,
+        color: 0xd6a674,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.18,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       })
     );
     sunHaloSprite.position.copy(marsSunPos);
-    sunHaloSprite.scale.set(32, 32, 1);
+    sunHaloSprite.scale.set(20, 20, 1);
     envRoot.add(sunHaloSprite);
+
+    // Subtle, minimal atmospheric background glow behind the habitat/satellite
+    const bgGlowSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: textures.starSpriteTex,
+        color: 0xd98b5f,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    bgGlowSprite.position.set(0, 2.2, -26);
+    bgGlowSprite.scale.set(42, 16, 1);
+    envRoot.add(bgGlowSprite);
   }
 
   // 2. High-detail sculpted regolith terrain with world-space multi-scale PBR shading
@@ -2656,47 +2748,81 @@ export function buildSurfaceEnvironment(
           normalMap: textures.marsNormalTex,
           normalScale: new THREE.Vector2(1.45, 1.45),
           roughnessMap: textures.marsRoughnessTex,
-          roughness: 0.94,
+          roughness: 0.95,
           metalness: 0.02,
+          envMapIntensity: 0.2,
         })
       : new THREE.MeshStandardMaterial({
           map: surfaceTex,
           normalMap: textures.moonNormalTex,
-          normalScale: new THREE.Vector2(1.65, 1.65),
+          normalScale: new THREE.Vector2(0.52, 0.52),
           roughnessMap: textures.moonRoughnessTex,
-          roughness: 0.96,
+          roughness: 0.98,
           metalness: 0.01,
-          envMapIntensity: 0.22,
+          envMapIntensity: 0.18,
         });
 
-  groundMat.customProgramCacheKey = () => `${env}-terrain-pbr-v3`;
+  groundMat.customProgramCacheKey = () => `${env}-terrain-pbr-v5`;
   groundMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
          varying vec3 vHfWorldPos;
-         varying vec3 vHfWorldNorm;`
+         varying vec3 vHfWorldNorm;
+         varying float vHfViewDist;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
          vHfWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-         vHfWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
+         vHfWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+         vHfViewDist = length((viewMatrix * vec4(vHfWorldPos, 1.0)).xyz);`
       );
 
     const envSpecificColorLogic =
       env === 'mars'
-        ? `vec3 dustOchre = vec3(0.46, 0.20, 0.095);
-           vec3 ironRock = vec3(0.17, 0.075, 0.045);
-           diffuseColor.rgb *= (0.78 + 0.44 * macroN) * (0.88 + 0.24 * microN);
+        ? `vec3 dustOchre = vec3(0.24, 0.105, 0.05);
+           vec3 ironRock = vec3(0.09, 0.04, 0.022);
+           diffuseColor.rgb *= (0.76 + 0.42 * macroN) * (0.88 + 0.24 * microN) * 0.48;
            diffuseColor.rgb = mix(diffuseColor.rgb, dustOchre, smoothstep(0.54, 0.85, macroN) * 0.28);
-           diffuseColor.rgb = mix(diffuseColor.rgb, ironRock, rockExposure * 0.55);`
-        : `vec3 anorthositeDust = vec3(0.38, 0.39, 0.41);
-           vec3 mareBasalt = vec3(0.11, 0.115, 0.125);
-           diffuseColor.rgb *= (0.74 + 0.48 * macroN) * (0.86 + 0.28 * microN);
-           diffuseColor.rgb = mix(diffuseColor.rgb, anorthositeDust, smoothstep(0.56, 0.86, macroN) * 0.34);
-           diffuseColor.rgb = mix(diffuseColor.rgb, mareBasalt, rockExposure * 0.62);`;
+           diffuseColor.rgb = mix(diffuseColor.rgb, ironRock, rockExposure * 0.55);
+           float outerFade = smoothstep(14.0, 90.0, length(vHfWorldPos.xz));
+           diffuseColor.rgb *= mix(1.0, 0.68, outerFade);`
+        : `vec3 anorthositeDust = vec3(0.18, 0.19, 0.21);
+           vec3 mareBasalt = vec3(0.055, 0.06, 0.07);
+           diffuseColor.rgb *= (0.68 + 0.30 * macroN) * (0.94 + 0.10 * microN) * 0.65;
+           diffuseColor.rgb = mix(diffuseColor.rgb, anorthositeDust, smoothstep(0.52, 0.86, macroN) * 0.28);
+           diffuseColor.rgb = mix(diffuseColor.rgb, mareBasalt, rockExposure * 0.56);
+           // Soft depth-of-field blur & distant surface softening so foreground satellite stands out
+           float farBlurT = smoothstep(14.0, 68.0, vHfViewDist);
+           diffuseColor.rgb = mix(diffuseColor.rgb, mix(mareBasalt, anorthositeDust, 0.42), farBlurT * 0.34);`;
+
+    const envMapSampling =
+      env === 'moon'
+        ? `#ifdef USE_MAP
+           float lodBias = mix(1.5, 3.2, smoothstep(12.0, 64.0, vHfViewDist));
+           vec3 blurSample = (
+             texture2D(map, vMapUv, lodBias).rgb +
+             texture2D(map, vMapUv + vec2(0.008, 0.005), lodBias).rgb +
+             texture2D(map, vMapUv - vec2(0.008, 0.005), lodBias).rgb +
+             texture2D(map, vMapUv + vec2(-0.005, 0.008), lodBias).rgb
+           ) * 0.25;
+           vec2 rotUv = vec2(
+             vHfWorldPos.x * 0.068 - vHfWorldPos.z * 0.052,
+             vHfWorldPos.x * 0.052 + vHfWorldPos.z * 0.068
+           );
+           vec3 altSample = texture2D(map, rotUv, lodBias + 0.4).rgb;
+           diffuseColor.rgb = mix(blurSample, altSample, 0.45);
+         #endif`
+        : `#ifdef USE_MAP
+           vec2 rotUv = vec2(
+             vHfWorldPos.x * 0.068 - vHfWorldPos.z * 0.052,
+             vHfWorldPos.x * 0.052 + vHfWorldPos.z * 0.068
+           );
+           vec3 altSample = texture2D(map, rotUv).rgb;
+           diffuseColor.rgb = mix(diffuseColor.rgb, altSample, 0.42);
+         #endif`;
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -2704,6 +2830,7 @@ export function buildSurfaceEnvironment(
         `#include <common>
          varying vec3 vHfWorldPos;
          varying vec3 vHfWorldNorm;
+         varying float vHfViewDist;
          float hfHash(vec2 p) {
            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
          }
@@ -2737,14 +2864,7 @@ export function buildSurfaceEnvironment(
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-         #ifdef USE_MAP
-           vec2 rotUv = vec2(
-             vHfWorldPos.x * 0.068 - vHfWorldPos.z * 0.052,
-             vHfWorldPos.x * 0.052 + vHfWorldPos.z * 0.068
-           );
-           vec3 altSample = texture2D(map, rotUv).rgb;
-           diffuseColor.rgb = mix(diffuseColor.rgb, altSample, 0.42);
-         #endif
+         ${envMapSampling}
          float macroN = hfFbm(vHfWorldPos.xz * 0.036);
          float microN = hfFbm(vHfWorldPos.xz * 0.24);
          float slope = 1.0 - clamp(vHfWorldNorm.y, 0.0, 1.0);
@@ -2771,8 +2891,8 @@ export function buildSurfaceEnvironment(
 
   const dummy = new THREE.Object3D();
   const rockColor = new THREE.Color();
-  const marsRockPalette = [0x3d332f, 0x52423a, 0x674939, 0x7a4d36, 0x5c4b43, 0x473832];
-  const moonRockPalette = [0xa4abb5, 0x888f99, 0x6b727d, 0x50555e, 0xb8bec7, 0x747a84];
+  const marsRockPalette = [0x28211f, 0x352924, 0x453127, 0x523425, 0x3c302a, 0x2f2521];
+  const moonRockPalette = [0x5e646d, 0x4b5059, 0x3a3e46, 0x2a2e35, 0x6c727c, 0x42474f];
 
   textures.rockTex.repeat.set(2, 2);
   textures.rockNormalTex.repeat.set(2, 2);
@@ -2783,11 +2903,11 @@ export function buildSurfaceEnvironment(
     const slabGeo = buildStratifiedSlabGeometry();
     const slabMat = new THREE.MeshStandardMaterial({
       map: env === 'mars' ? textures.rockTex : textures.moonTex,
-      normalMap: textures.rockNormalTex,
-      normalScale: new THREE.Vector2(1.35, 1.35),
-      roughness: 0.94,
+      normalMap: env === 'mars' ? textures.rockNormalTex : textures.moonNormalTex,
+      normalScale: env === 'moon' ? new THREE.Vector2(0.55, 0.55) : new THREE.Vector2(1.35, 1.35),
+      roughness: env === 'moon' ? 0.97 : 0.95,
       metalness: 0.03,
-      envMapIntensity: env === 'moon' ? 0.24 : 0.6,
+      envMapIntensity: env === 'moon' ? 0.2 : 0.22,
     });
     const slabs = new THREE.InstancedMesh(slabGeo, slabMat, slabCount);
     let placedSlabs = 0;
@@ -2838,11 +2958,11 @@ export function buildSurfaceEnvironment(
 
   const rockMat = new THREE.MeshStandardMaterial({
     map: env === 'mars' ? textures.rockTex : textures.moonTex,
-    normalMap: textures.rockNormalTex,
-    normalScale: new THREE.Vector2(1.4, 1.4),
-    roughness: 0.93,
+    normalMap: env === 'mars' ? textures.rockNormalTex : textures.moonNormalTex,
+    normalScale: env === 'moon' ? new THREE.Vector2(0.6, 0.6) : new THREE.Vector2(1.4, 1.4),
+    roughness: env === 'moon' ? 0.97 : 0.94,
     metalness: 0.04,
-    envMapIntensity: env === 'moon' ? 0.24 : 0.6,
+    envMapIntensity: env === 'moon' ? 0.2 : 0.22,
   });
   const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
 
@@ -2922,11 +3042,11 @@ export function buildSurfaceEnvironment(
   const mesaMat = new THREE.MeshStandardMaterial({
     map: env === 'mars' ? textures.rockTex : textures.moonTex,
     normalMap: env === 'mars' ? textures.rockNormalTex : textures.moonNormalTex,
-    normalScale: new THREE.Vector2(1.25, 1.25),
+    normalScale: env === 'moon' ? new THREE.Vector2(0.55, 0.55) : new THREE.Vector2(1.25, 1.25),
     vertexColors: true,
-    roughness: 0.96,
+    roughness: env === 'moon' ? 0.98 : 0.96,
     metalness: 0.02,
-    envMapIntensity: env === 'moon' ? 0.2 : 0.55,
+    envMapIntensity: env === 'moon' ? 0.18 : 0.2,
   });
   const mesas = new THREE.InstancedMesh(mesaGeo, mesaMat, mesaCount);
   for (let i = 0; i < mesaCount; i++) {

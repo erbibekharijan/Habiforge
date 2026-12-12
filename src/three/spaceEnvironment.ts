@@ -56,10 +56,10 @@ function createStarfieldShader(isHeroGlint: boolean): THREE.ShaderMaterial {
           float core = smoothstep(0.38, 0.05, d);
           float crossH = exp(-abs(uv.y) * 26.0) * smoothstep(0.5, 0.0, abs(uv.x));
           float crossV = exp(-abs(uv.x) * 26.0) * smoothstep(0.5, 0.0, abs(uv.y));
-          float glow = exp(-d * 7.0) * 0.45;
-          float alpha = clamp((core + (crossH + crossV) * 0.65 + glow) * vTwinkle, 0.0, 1.0);
+          float glow = exp(-d * 7.0) * 0.38;
+          float alpha = clamp((core + (crossH + crossV) * 0.55 + glow) * vTwinkle * 0.72, 0.0, 1.0);
           if (alpha < 0.01) discard;
-          gl_FragColor = vec4(1.0, 1.0, 1.0, alpha);
+          gl_FragColor = vec4(0.96, 0.98, 1.0, alpha);
         }
       `
       : `
@@ -68,10 +68,10 @@ function createStarfieldShader(isHeroGlint: boolean): THREE.ShaderMaterial {
           vec2 uv = gl_PointCoord - vec2(0.5);
           float d = length(uv);
           float core = smoothstep(0.46, 0.14, d);
-          float glow = exp(-d * 6.0) * 0.55;
-          float alpha = clamp((core + glow) * vTwinkle, 0.0, 1.0);
+          float glow = exp(-d * 6.0) * 0.48;
+          float alpha = clamp((core + glow) * vTwinkle * 0.76, 0.0, 1.0);
           if (alpha < 0.01) discard;
-          gl_FragColor = vec4(0.98, 0.99, 1.0, alpha);
+          gl_FragColor = vec4(0.96, 0.98, 1.0, alpha);
         }
       `,
     transparent: true,
@@ -328,7 +328,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     glintPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
     glintPos[i * 3 + 1] = r * Math.cos(phi);
     glintPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    glintSizes[i] = 5.5 + Math.random() * 4.5;
+    glintSizes[i] = 4.4 + Math.random() * 3.2;
     glintPhases[i] = Math.random() * Math.PI * 2;
   }
   const glintGeo = new THREE.BufferGeometry();
@@ -366,7 +366,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     size: 4.8,
     map: dustTex,
     transparent: true,
-    opacity: 0.08,
+    opacity: 0.06,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -382,7 +382,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     {
       pos: [-92, -22, -125] as const,
       scale: 30,
-      opacity: 0.44,
+      opacity: 0.32,
       lit: '#98bddf',
       mid: '#3a597a',
       shadow: '#0e1726',
@@ -391,7 +391,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     {
       pos: [56, 36, -138] as const,
       scale: 34,
-      opacity: 0.42,
+      opacity: 0.3,
       lit: '#c9d2de',
       mid: '#56647a',
       shadow: '#111622',
@@ -400,7 +400,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     {
       pos: [48, -32, 145] as const,
       scale: 22,
-      opacity: 0.36,
+      opacity: 0.26,
       lit: '#b5947a',
       mid: '#544038',
       shadow: '#120e0d',
@@ -441,7 +441,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
     const mat = new THREE.SpriteMaterial({
       map: asteroidTex[i % 3],
       transparent: true,
-      opacity: 0.2 + Math.random() * 0.18,
+      opacity: 0.16 + Math.random() * 0.12,
       depthWrite: false,
       rotation: Math.random() * Math.PI * 2,
     });
@@ -533,7 +533,7 @@ export function createSpaceEnvironment(): SpaceEnvironment {
         const t = ((elapsed + m.phase) % m.cycle) / m.cycle;
         const dist = (t - 0.5) * m.speed * 1.4;
         m.mesh.position.copy(m.origin).addScaledVector(m.dir, dist);
-        m.material.opacity = Math.sin(t * Math.PI) * 0.42;
+        m.material.opacity = Math.sin(t * Math.PI) * 0.3;
       }
     },
     setPixelRatio: (pr: number) => {

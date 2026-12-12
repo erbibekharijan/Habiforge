@@ -94,7 +94,7 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 0.98;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
@@ -112,20 +112,23 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
+    const bgScene = new THREE.Scene();
+    bgScene.background = new THREE.Color(0x04060a);
+
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x04060a);
+    scene.background = null;
 
     // Mandatory studio environment reflection (controlled intensity so soft shadows stay deep & contrasting)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.42;
+    scene.environmentIntensity = 0.38;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // High-contrast Orbital Sunlight + Cool Earthshine Rim with soft & contact shadows
-    const keyLight = new THREE.DirectionalLight(0xfff4e2, 3.05);
+    // Balanced Orbital Sunlight + Cool Earthshine Rim with clear silhouette contrast
+    const keyLight = new THREE.DirectionalLight(0xfff4e2, 2.85);
     keyLight.position.set(8.6, 9.8, 7.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -141,21 +144,21 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     scene.add(keyLight);
     scene.add(keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.05);
+    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 0.92);
     rimLight.position.set(-9.5, -3.5, -8.5);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.16);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.15);
     fillLight.position.set(-5.5, -7.5, 5.5);
     scene.add(fillLight);
 
-    const hemiLight = new THREE.HemisphereLight(0x9bbce6, 0x05070b, 0.16);
+    const hemiLight = new THREE.HemisphereLight(0x9bbce6, 0x05070b, 0.15);
     scene.add(hemiLight);
 
     let rectLight: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      rectLight = new THREE.RectAreaLight(0xdbeafe, 0.22, 6.0, 1.8);
+      rectLight = new THREE.RectAreaLight(0xdbeafe, 0.19, 6.0, 1.8);
       rectLight.position.set(-4.2, 5.0, 4.4);
       rectLight.lookAt(0, 0, 0);
       scene.add(rectLight);
@@ -176,16 +179,86 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     controls.target.set(0, 0.05, 0);
     controls.update();
 
-    // Scene contents
+    // Scene contents: background isolated in bgScene for optical blur, hero station sharp in scene
     const spaceEnv = createSpaceEnvironment();
     spaceEnv.setPixelRatio(pixelRatio);
-    scene.add(spaceEnv.root);
+    bgScene.add(spaceEnv.root);
 
     const materials = createStationMaterials(renderer, isSoftwareGl);
     const station = buildOrbitalStation(materials);
     scene.add(station.root);
 
+    // Subtle 2-pass half-res Gaussian background blur pipeline (GPU only)
+    let bgW = Math.max(256, Math.floor(width * pixelRatio * 0.5));
+    let bgH = Math.max(256, Math.floor(height * pixelRatio * 0.5));
+    const rtOpts: THREE.RenderTargetOptions = {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+    const bgRtA = !isSoftwareGl ? new THREE.WebGLRenderTarget(bgW, bgH, rtOpts) : null;
+    const bgRtB = !isSoftwareGl ? new THREE.WebGLRenderTarget(bgW, bgH, rtOpts) : null;
+    const quadGeo = new THREE.PlaneGeometry(2, 2);
+    const blurMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+        uStep: { value: new THREE.Vector2(1 / bgW, 0) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uStep;
+        varying vec2 vUv;
+        void main() {
+          vec4 sum = texture2D(tDiffuse, vUv) * 0.227027;
+          sum += texture2D(tDiffuse, vUv + uStep * 1.384615) * 0.316216;
+          sum += texture2D(tDiffuse, vUv - uStep * 1.384615) * 0.316216;
+          sum += texture2D(tDiffuse, vUv + uStep * 3.230769) * 0.070270;
+          sum += texture2D(tDiffuse, vUv - uStep * 3.230769) * 0.070270;
+          gl_FragColor = sum;
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const bgPresentMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        varying vec2 vUv;
+        void main() {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const quadMesh = new THREE.Mesh(quadGeo, blurMat);
+    const quadScene = new THREE.Scene();
+    quadScene.add(quadMesh);
+
     if (!isSoftwareGl) {
+      renderer.compile(bgScene, camera);
       renderer.compile(scene, camera);
     }
 
@@ -312,6 +385,12 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
       renderer.setPixelRatio(pr);
       renderer.setSize(viewWidth, viewHeight);
       spaceEnv.setPixelRatio(pr);
+      if (bgRtA && bgRtB) {
+        bgW = Math.max(256, Math.floor(viewWidth * pr * 0.5));
+        bgH = Math.max(256, Math.floor(viewHeight * pr * 0.5));
+        bgRtA.setSize(bgW, bgH);
+        bgRtB.setSize(bgW, bgH);
+      }
     };
     window.addEventListener('resize', onResize);
 
@@ -630,7 +709,38 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         }
       }
 
-      renderer.render(scene, camera);
+      if (bgRtA && bgRtB) {
+        renderer.autoClear = true;
+        renderer.setRenderTarget(bgRtA);
+        renderer.render(bgScene, camera);
+
+        quadMesh.material = blurMat;
+        blurMat.uniforms.tDiffuse.value = bgRtA.texture;
+        blurMat.uniforms.uStep.value.set(1.45 / bgW, 0);
+        renderer.setRenderTarget(bgRtB);
+        renderer.render(quadScene, quadCam);
+
+        blurMat.uniforms.tDiffuse.value = bgRtB.texture;
+        blurMat.uniforms.uStep.value.set(0, 1.45 / bgH);
+        renderer.setRenderTarget(bgRtA);
+        renderer.render(quadScene, quadCam);
+
+        quadMesh.material = bgPresentMat;
+        bgPresentMat.uniforms.tDiffuse.value = bgRtA.texture;
+        renderer.setRenderTarget(null);
+        renderer.render(quadScene, quadCam);
+
+        renderer.autoClear = false;
+        renderer.clearDepth();
+        renderer.render(scene, camera);
+      } else {
+        renderer.autoClear = true;
+        renderer.setRenderTarget(null);
+        renderer.render(bgScene, camera);
+        renderer.autoClear = false;
+        renderer.clearDepth();
+        renderer.render(scene, camera);
+      }
 
       if (isSoftwareGl) {
         afterDraw(tick);
@@ -667,6 +777,11 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
       station.dispose();
       materials.dispose();
       spaceEnv.dispose();
+      bgRtA?.dispose();
+      bgRtB?.dispose();
+      quadGeo.dispose();
+      blurMat.dispose();
+      bgPresentMat.dispose();
       envTarget.dispose();
       renderer.dispose();
 
