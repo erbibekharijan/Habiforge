@@ -16,6 +16,7 @@ import {
   buildDetailedZoneDiorama,
   buildOrbitalBackdropScene,
   buildOrbitalSatelliteHardware,
+  buildSurfaceCommsRoofArray,
   buildSurfaceEnvironment,
   createSceneTexturePack,
   SceneTexturePack,
@@ -153,6 +154,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     habitatRoot: THREE.Group;
     envRoot: THREE.Group;
     gridGroup: THREE.Group;
+    hemiLight: THREE.HemisphereLight;
+    keyLight: THREE.DirectionalLight;
+    rimLight: THREE.DirectionalLight;
     moduleLight: THREE.PointLight;
     requestRender: () => void;
     moduleOffsets: Map<string, { targetX: number; currX: number; group: THREE.Group }>;
@@ -231,11 +235,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     keyLight.position.set(18, 22, 16);
     keyLight.castShadow = !isSoftwareGl && !compact;
     if (keyLight.castShadow) {
-      keyLight.shadow.mapSize.set(1024, 1024);
-      keyLight.shadow.camera.left = -22;
-      keyLight.shadow.camera.right = 22;
-      keyLight.shadow.camera.top = 18;
-      keyLight.shadow.camera.bottom = -18;
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -30;
+      keyLight.shadow.camera.right = 30;
+      keyLight.shadow.camera.top = 26;
+      keyLight.shadow.camera.bottom = -26;
+      keyLight.shadow.camera.far = 90;
       keyLight.shadow.bias = -0.0004;
       keyLight.shadow.normalBias = 0.025;
     }
@@ -261,9 +266,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     scene.add(gridGroup);
     scene.add(habitatRoot);
 
-    const textures = createSceneTexturePack();
+    let frameId = 0;
+    let renderBusy = false;
+    let renderDirty = false;
+    let disposed = false;
+
+    const textures = createSceneTexturePack(() => requestRender());
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     textures.hullTex.anisotropy = maxAniso;
+    textures.hullNormalTex.anisotropy = maxAniso;
     textures.linerTex.anisotropy = maxAniso;
     textures.floorTex.anisotropy = maxAniso;
     textures.solarTex.anisotropy = maxAniso;
@@ -275,7 +286,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     textures.earthTex.anisotropy = maxAniso;
     textures.earthCloudsTex.anisotropy = maxAniso;
     textures.moonTex.anisotropy = maxAniso;
+    textures.moonNormalTex.anisotropy = maxAniso;
+    textures.moonRoughnessTex.anisotropy = maxAniso;
     textures.marsTex.anisotropy = maxAniso;
+    textures.marsNormalTex.anisotropy = maxAniso;
+    textures.marsRoughnessTex.anisotropy = maxAniso;
+    textures.rockTex.anisotropy = maxAniso;
+    textures.rockNormalTex.anisotropy = maxAniso;
+    textures.concreteTex.anisotropy = maxAniso;
+    textures.concreteNormalTex.anisotropy = maxAniso;
+    textures.marsBackdropTex.anisotropy = maxAniso;
 
     const moduleOffsets = new Map<string, { targetX: number; currX: number; group: THREE.Group }>();
     const zoneGroups = new Map<string, THREE.Group>();
@@ -286,11 +306,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     dragOutline.visible = false;
     dragOutline.userData = { ignoreRaycast: true };
     scene.add(dragOutline);
-
-    let frameId = 0;
-    let renderBusy = false;
-    let renderDirty = false;
-    let disposed = false;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -933,6 +948,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       habitatRoot,
       envRoot,
       gridGroup,
+      hemiLight: hemi,
+      keyLight,
+      rimLight,
       moduleLight,
       requestRender,
       moduleOffsets,
@@ -1074,6 +1092,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       controls,
       envRoot,
       habitatRoot,
+      hemiLight,
+      keyLight,
+      rimLight,
       moduleLight,
       moduleOffsets,
       zoneGroups,
@@ -1089,6 +1110,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           mesh.geometry?.dispose();
           if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
           else mesh.material?.dispose();
+        } else if ((child as THREE.Sprite).isSprite) {
+          (child as THREE.Sprite).material?.dispose();
         }
       });
       grp.clear();
@@ -1113,11 +1136,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const env = design.mission.environment;
     if (env === 'orbit') {
       scene.fog = null;
+      hemiLight.color.setHex(0xdbeafe);
+      hemiLight.groundColor.setHex(0x0f172a);
+      hemiLight.intensity = compact ? 1.25 : 0.95;
+      keyLight.color.setHex(0xfff6ea);
+      keyLight.intensity = 2.35;
+      keyLight.position.set(18, 22, 16);
+      rimLight.color.setHex(0x38bdf8);
+      rimLight.intensity = 1.25;
+      rimLight.position.set(-16, 8, -14);
       controls.minPolarAngle = propsRef.current.insideMode ? 0.2 : 0;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.82 : Math.PI;
       buildOrbitalBackdropScene(envRoot, textures);
+    } else if (env === 'mars') {
+      scene.fog = new THREE.FogExp2(0xcba37c, 0.0041);
+      hemiLight.color.setHex(0xebd2b5);
+      hemiLight.groundColor.setHex(0x914c2c);
+      hemiLight.intensity = compact ? 1.38 : 1.18;
+      keyLight.color.setHex(0xffe5c4);
+      keyLight.intensity = 2.65;
+      keyLight.position.set(-22, 13, -36);
+      rimLight.color.setHex(0xf0b27a);
+      rimLight.intensity = 0.85;
+      rimLight.position.set(18, 10, 16);
+      controls.minPolarAngle = 0.12;
+      controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
+      buildSurfaceEnvironment(envRoot, env, textures);
     } else {
-      scene.fog = new THREE.FogExp2(env === 'moon' ? 0x070d1a : 0x5c2b1c, env === 'moon' ? 0.0046 : 0.0058);
+      scene.fog = null;
+      hemiLight.color.setHex(0x8fa3bf);
+      hemiLight.groundColor.setHex(0x06080c);
+      hemiLight.intensity = compact ? 0.72 : 0.36;
+      keyLight.color.setHex(0xffffff);
+      keyLight.intensity = 3.15;
+      keyLight.position.set(-28, 13, -24);
+      rimLight.color.setHex(0x60a5fa);
+      rimLight.intensity = 0.55;
+      rimLight.position.set(-18, 18, -32);
       controls.minPolarAngle = 0.12;
       controls.maxPolarAngle = propsRef.current.insideMode ? Math.PI * 0.85 : Math.PI * 0.465;
       buildSurfaceEnvironment(envRoot, env, textures);
@@ -1138,16 +1193,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const blockedHatchSet = new Set(score.blockedHatchIds);
 
     textures.hullTex.repeat.set(3, 2);
+    textures.hullNormalTex.repeat.set(3, 2);
     textures.linerTex.repeat.set(4, 2);
 
     const hullOuterMat = new THREE.MeshStandardMaterial({
       map: textures.hullTex,
+      normalMap: textures.hullNormalTex,
+      normalScale: new THREE.Vector2(0.75, 0.75),
       color: 0xd4dfec,
       roughness: 0.28,
       metalness: 0.8,
     });
     const hullCutMat = new THREE.MeshStandardMaterial({
       map: textures.hullTex,
+      normalMap: textures.hullNormalTex,
+      normalScale: new THREE.Vector2(0.65, 0.65),
       color: 0x7b8ea8,
       roughness: 0.36,
       metalness: 0.72,
@@ -1497,6 +1557,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             footpad.position.set(lx, envBox.deckOffsetFromCenterY - legHeight, lz);
             modGroup.add(footpad);
           }
+        }
+        if (modIdx === 0) {
+          buildSurfaceCommsRoofArray(modGroup, mod.length, mod.height, textures);
         }
       } else if (modIdx === 0) {
         buildOrbitalSatelliteHardware(modGroup, mod.length, mod.height, textures);
