@@ -61,19 +61,17 @@ export function getCachedTextures(anisotropy: number): CachedTextures {
   if (sharedTextureCache) return sharedTextureCache;
   const aniso = Math.min(anisotropy || 1, 8);
 
-  // 1. Ribbed aluminum hull panels
+  // 1. Ribbed aerospace hull panels (solid finish)
   const hullRibbed = (() => {
     const [c, ctx] = makeC(256);
-    ctx.fillStyle = '#c4cdd8';
+    ctx.fillStyle = '#dce2ea';
     ctx.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 256; y += 32) {
       ctx.fillStyle = 'rgba(40,48,60,0.22)';
-      ctx.fillRect(0, y, 256, 3);
-      ctx.fillStyle = 'rgba(255,255,255,0.25)';
-      ctx.fillRect(0, y + 3, 256, 2);
+      ctx.fillRect(0, y, 256, 2);
     }
     for (let x = 0; x < 256; x += 64) {
-      ctx.fillStyle = 'rgba(30,40,54,0.28)';
+      ctx.fillStyle = 'rgba(30,40,54,0.24)';
       ctx.fillRect(x, 0, 2, 256);
     }
     return toTex(c, true, aniso, 2, 2);
@@ -131,20 +129,22 @@ export function getCachedTextures(anisotropy: number): CachedTextures {
     return toTex(c, true, aniso, 2, 2);
   })();
 
-  // 5. Blue photovoltaic solar cell array
+  // 5. Anti-reflective blue photovoltaic solar cell array
   const solarCell = (() => {
-    const [c, ctx] = makeC(256);
-    ctx.fillStyle = '#0c1c3e';
-    ctx.fillRect(0, 0, 256, 256);
+    const [c, ctx] = makeC(512);
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, 512, 512);
     for (let r = 0; r < 8; r++) {
       for (let col = 0; col < 4; col++) {
-        const x = col * 64 + 3;
-        const y = r * 32 + 2;
-        ctx.fillStyle = '#12295c';
-        ctx.fillRect(x, y, 58, 28);
-        ctx.fillStyle = 'rgba(203,213,225,0.5)';
-        ctx.fillRect(x + 19, y, 1.5, 28);
-        ctx.fillRect(x + 39, y, 1.5, 28);
+        const x = col * 128 + 5;
+        const y = r * 64 + 4;
+        const w = 118;
+        const h = 56;
+        ctx.fillStyle = '#0e204a';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = 'rgba(130,162,208,0.28)';
+        ctx.fillRect(x + w * 0.33, y, 1.5, h);
+        ctx.fillRect(x + w * 0.67, y, 1.5, h);
       }
     }
     return toTex(c, true, aniso, 2, 1);
@@ -495,8 +495,9 @@ export function buildMissionEnvironmentGroup(
   // Exterior Solar Array Farm
   const panelMat = new THREE.MeshStandardMaterial({
     map: tex.solarCell,
-    roughness: 0.2,
-    metalness: 0.65,
+    roughness: 0.46,
+    metalness: 0.16,
+    envMapIntensity: 0.5,
   });
   const mastMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
@@ -591,18 +592,21 @@ export function buildOrbitalSatelliteHardware(
   const hw = new THREE.Group();
   const panelMat = new THREE.MeshStandardMaterial({
     map: tex.solarCell,
-    metalness: 0.68,
-    roughness: 0.18,
+    metalness: 0.16,
+    roughness: 0.46,
+    envMapIntensity: 0.5,
   });
   const trussMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
-    metalness: 0.85,
-    roughness: 0.28,
+    metalness: 0.72,
+    roughness: 0.48,
+    envMapIntensity: 0.65,
   });
   const kaptonMat = new THREE.MeshStandardMaterial({
-    color: 0xdca029,
-    metalness: 0.94,
-    roughness: 0.24,
+    color: 0xd98e16,
+    metalness: 0.9,
+    roughness: 0.34,
+    envMapIntensity: 0.78,
   });
 
   const zOffset = mod.width * 0.5 + 0.35;
@@ -625,9 +629,10 @@ export function buildOrbitalSatelliteHardware(
 
   // Dorsal thermal radiator panels
   const radMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    metalness: 0.3,
-    roughness: 0.4,
+    color: 0xedf1f6,
+    metalness: 0.06,
+    roughness: 0.8,
+    envMapIntensity: 0.52,
   });
   const rad = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.06, 1.5), radMat);
   rad.position.set(-mod.length * 0.18, mod.height * 0.58, -mod.width * 0.42);
@@ -648,29 +653,33 @@ export function buildModuleHullMesh(
   const deckY = mod.shape === 'cylindrical' || mod.shape === 'spherical' ? 0.05 : 0.05;
 
   const outerMat = new THREE.MeshPhysicalMaterial({
-    color: isDamaged ? 0x7f1d1d : 0xd0d7e2,
+    color: isDamaged ? 0x991b1b : 0xffffff,
     map: tex.hullRibbed,
-    metalness: 0.78,
-    roughness: 0.34,
-    clearcoat: 0.12,
+    metalness: 0.42,
+    roughness: 0.6,
+    clearcoat: 0,
+    envMapIntensity: 0.58,
     side: THREE.DoubleSide,
   });
   const innerMat = new THREE.MeshStandardMaterial({
     color: 0x2d3544,
     map: tex.acousticLiner,
-    roughness: 0.75,
-    metalness: 0.15,
+    roughness: 0.86,
+    metalness: 0.08,
+    envMapIntensity: 0.45,
     side: THREE.DoubleSide,
   });
   const deckMat = new THREE.MeshStandardMaterial({
     map: tex.deckGrid,
-    roughness: 0.55,
-    metalness: 0.25,
+    roughness: 0.72,
+    metalness: 0.14,
+    envMapIntensity: 0.5,
   });
   const kaptonMat = new THREE.MeshStandardMaterial({
-    color: 0xdca029,
-    metalness: 0.94,
-    roughness: 0.24,
+    color: 0xd98e16,
+    metalness: 0.9,
+    roughness: 0.34,
+    envMapIntensity: 0.78,
   });
 
   const roofLiftY = style === 'exploded' ? 2.6 : 0;

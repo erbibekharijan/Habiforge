@@ -20,10 +20,7 @@ export interface OrbitalStation {
   modules: BuiltModule[];
   colliders: THREE.Mesh[];
   byId: Record<ModuleId, BuiltModule>;
-  updateGuides: (
-    moduleIdx: number,
-    localScatter: number
-  ) => void;
+  updateGuides: (moduleIdx: number, localScatter: number) => void;
   dispose: () => void;
 }
 
@@ -58,6 +55,66 @@ function createRingShape(
   hole.closePath();
   shape.holes.push(hole);
   return shape;
+}
+
+function createChamferedRectShape(w: number, h: number, chamfer: number): THREE.Shape {
+  const hw = Math.max(0.002, w * 0.5);
+  const hh = Math.max(0.002, h * 0.5);
+  const c = Math.min(chamfer, hw * 0.45, hh * 0.45);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + c, -hh);
+  s.lineTo(hw - c, -hh);
+  s.lineTo(hw, -hh + c);
+  s.lineTo(hw, hh - c);
+  s.lineTo(hw - c, hh);
+  s.lineTo(-hw + c, hh);
+  s.lineTo(-hw, hh - c);
+  s.lineTo(-hw, -hh + c);
+  s.closePath();
+  return s;
+}
+
+/**
+ * Clean, machined beveled rectangular block (zero blunt 90-degree edges).
+ */
+function createBeveledBoxGeometry(
+  w: number,
+  h: number,
+  d: number,
+  bevel = 0.012,
+  bevelSegments = 2
+): THREE.ExtrudeGeometry {
+  const b = Math.min(bevel, w * 0.22, h * 0.22, d * 0.22);
+  const coreW = Math.max(0.004, w - b * 2);
+  const coreH = Math.max(0.004, h - b * 2);
+  const coreD = Math.max(0.004, d - b * 2);
+
+  const shape = createChamferedRectShape(coreW, coreH, b * 0.75);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: coreD,
+    bevelEnabled: true,
+    bevelSegments,
+    steps: 1,
+    bevelSize: b,
+    bevelThickness: b,
+  });
+  geo.center();
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function prepGeo<T extends THREE.BufferGeometry>(
+  g: T,
+  track: (geo: THREE.BufferGeometry) => THREE.BufferGeometry
+): T {
+  track(g);
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (g.index && g.attributes.position && g.attributes.normal && g.attributes.uv) {
+    g.computeTangents();
+  }
+  return g;
 }
 
 function enableShadows(obj: THREE.Object3D): void {
@@ -97,33 +154,58 @@ function buildPortCollar(
   const collar = new THREE.Group();
 
   const flangeShape = createRingShape(12, 0.56, 0.4, Math.PI / 12);
-  const flangeGeo = trackGeo(
+  const flangeGeo = prepGeo(
     new THREE.ExtrudeGeometry(flangeShape, {
-      depth: 0.12,
+      depth: 0.11,
       bevelEnabled: true,
       bevelSegments: 2,
       steps: 1,
       bevelSize: 0.018,
       bevelThickness: 0.018,
-    })
+    }),
+    trackGeo
   );
-  flangeGeo.computeVertexNormals();
   const flange = new THREE.Mesh(flangeGeo, mats.brushedTitanium);
-  flange.position.z = -0.06;
+  flange.position.z = -0.055;
   collar.add(flange);
 
-  const kaptonTrimGeo = trackGeo(new THREE.TorusGeometry(0.49, 0.032, 10, 24));
+  // Inner beveled mating lip
+  const lipShape = createRingShape(16, 0.43, 0.385, 0);
+  const lipGeo = prepGeo(
+    new THREE.ExtrudeGeometry(lipShape, {
+      depth: 0.04,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      bevelSize: 0.008,
+      bevelThickness: 0.008,
+    }),
+    trackGeo
+  );
+  const lip = new THREE.Mesh(lipGeo, mats.darkTitanium);
+  lip.position.z = 0.045;
+  collar.add(lip);
+
+  // Quilted gold Kapton + silver MLI thermal collar rings
+  const kaptonTrimGeo = prepGeo(new THREE.TorusGeometry(0.495, 0.032, 12, 28), trackGeo);
   const kaptonTrim = new THREE.Mesh(kaptonTrimGeo, mats.goldKapton);
-  kaptonTrim.position.z = -0.06;
+  kaptonTrim.position.z = -0.058;
   collar.add(kaptonTrim);
 
-  const innerRingGeo = trackGeo(new THREE.CylinderGeometry(0.41, 0.41, 0.14, 24, 1, true));
+  const silverGasketGeo = prepGeo(new THREE.TorusGeometry(0.445, 0.018, 10, 28), trackGeo);
+  const silverGasket = new THREE.Mesh(silverGasketGeo, mats.silverFoil);
+  silverGasket.position.z = 0.035;
+  collar.add(silverGasket);
+
+  const innerRingGeo = prepGeo(
+    new THREE.CylinderGeometry(0.405, 0.405, 0.14, 24, 1, true),
+    trackGeo
+  );
   const innerRing = new THREE.Mesh(innerRingGeo, mats.darkTitanium);
   innerRing.rotation.x = Math.PI / 2;
   collar.add(innerRing);
 
   const bolts = createBoltRing(16, 0.49, boltGeo, mats.fastenerSteel);
-  bolts.position.z = 0.075;
+  bolts.position.z = 0.072;
   collar.add(bolts);
 
   return collar;
@@ -136,32 +218,55 @@ function buildSolarWing(
 ): THREE.Group {
   const wing = new THREE.Group();
 
-  // Gold Kapton gimbal root
-  const gimbalGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 0.24, 16));
+  // Quilted gold Kapton + silver MLI stepped gimbal root housing
+  const gimbalProfile = [
+    new THREE.Vector2(0.0, -0.13),
+    new THREE.Vector2(0.135, -0.12),
+    new THREE.Vector2(0.125, -0.02),
+    new THREE.Vector2(0.108, 0.02),
+    new THREE.Vector2(0.1, 0.12),
+    new THREE.Vector2(0.0, 0.12),
+  ];
+  const gimbalGeo = prepGeo(new THREE.LatheGeometry(gimbalProfile, 20), trackGeo);
   const gimbal = new THREE.Mesh(gimbalGeo, mats.goldKapton);
-  gimbal.rotation.z = Math.PI / 2;
+  gimbal.rotation.z = -sideSign * (Math.PI / 2);
   gimbal.position.x = sideSign * 0.12;
   wing.add(gimbal);
 
-  // Carbon structural boom
+  const gimbalCollarGeo = prepGeo(new THREE.TorusGeometry(0.105, 0.022, 10, 20), trackGeo);
+  const gimbalCollar = new THREE.Mesh(gimbalCollarGeo, mats.silverFoil);
+  gimbalCollar.rotation.y = Math.PI / 2;
+  gimbalCollar.position.x = sideSign * 0.22;
+  wing.add(gimbalCollar);
+
+  // Carbon structural boom (clear of z = ±0.0525 inner panel edges)
   const boomLength = 2.65;
-  const boomGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.034, boomLength, 12));
+  const boomGeo = prepGeo(new THREE.CylinderGeometry(0.03, 0.03, boomLength, 14), trackGeo);
   const boom = new THREE.Mesh(boomGeo, mats.carbonComposite);
   boom.rotation.z = Math.PI / 2;
   boom.position.x = sideSign * (0.24 + boomLength * 0.5);
   wing.add(boom);
 
-  // 4x2 segmented bifacial photovoltaic panels
-  const panelGeo = trackGeo(new THREE.BoxGeometry(0.56, 0.022, 0.72));
-  const frameGeo = trackGeo(new THREE.BoxGeometry(0.59, 0.016, 0.75));
-  const crossStrutGeo = trackGeo(new THREE.BoxGeometry(0.03, 0.03, 1.58));
+  // 4x2 segmented bifacial photovoltaic panels with beveled frames & non-overlapping layers
+  const frameGeo = prepGeo(createBeveledBoxGeometry(0.585, 0.012, 0.735, 0.003, 1), trackGeo);
+  const panelGeo = prepGeo(new THREE.BoxGeometry(0.55, 0.008, 0.7), trackGeo);
+  const crossStrutGeo = prepGeo(createBeveledBoxGeometry(0.024, 0.024, 1.56, 0.004, 1), trackGeo);
+  const hingeClampGeo = prepGeo(new THREE.CylinderGeometry(0.044, 0.044, 0.048, 12), trackGeo);
+  const clevisGeo = prepGeo(createBeveledBoxGeometry(0.038, 0.02, 0.044, 0.003, 1), trackGeo);
 
   for (let seg = 0; seg < 4; seg++) {
     const px = sideSign * (0.58 + seg * 0.62);
 
+    // Hinge spreader struts strictly in the gaps between panel segments
+    const hingeX = sideSign * (0.27 + seg * 0.62);
     const strut = new THREE.Mesh(crossStrutGeo, mats.darkTitanium);
-    strut.position.set(px, 0, 0);
+    strut.position.set(hingeX, 0, 0);
     wing.add(strut);
+
+    const clamp = new THREE.Mesh(hingeClampGeo, mats.fastenerSteel);
+    clamp.rotation.z = Math.PI / 2;
+    clamp.position.set(hingeX, 0, 0);
+    wing.add(clamp);
 
     for (const zSign of [-1, 1] as const) {
       const pz = zSign * 0.42;
@@ -169,21 +274,35 @@ function buildSolarWing(
       frame.position.set(px, 0, pz);
       wing.add(frame);
 
+      // Corner clevis bracket connecting frame to spreader bar
+      const clevis = new THREE.Mesh(clevisGeo, mats.brushedTitanium);
+      clevis.position.set(hingeX, 0, zSign * 0.76);
+      wing.add(clevis);
+
+      // Top & bottom blankets cleanly separated around y=0 so faces never z-fight
       const cell = new THREE.Mesh(panelGeo, mats.solarCell);
-      cell.position.set(px, 0.004, pz);
+      cell.position.set(px, 0.007, pz);
       wing.add(cell);
 
       const cellBottom = new THREE.Mesh(panelGeo, mats.solarCell);
-      cellBottom.position.set(px, -0.004, pz);
+      cellBottom.position.set(px, -0.007, pz);
       wing.add(cellBottom);
     }
   }
 
-  // Tip tension spreader
-  const tipGeo = trackGeo(new THREE.BoxGeometry(0.05, 0.04, 1.62));
+  // Beveled tip tension spreader + dual tip navigation sensor pods
+  const tipGeo = prepGeo(createBeveledBoxGeometry(0.056, 0.034, 1.62, 0.007, 2), trackGeo);
   const tip = new THREE.Mesh(tipGeo, mats.brushedTitanium);
   tip.position.set(sideSign * 2.9, 0, 0);
   wing.add(tip);
+
+  const tipCapGeo = prepGeo(new THREE.CylinderGeometry(0.022, 0.028, 0.06, 12), trackGeo);
+  for (const zSign of [-1, 1] as const) {
+    const tipCap = new THREE.Mesh(tipCapGeo, mats.silverFoil);
+    tipCap.rotation.x = Math.PI / 2;
+    tipCap.position.set(sideSign * 2.9, 0, zSign * 0.82);
+    wing.add(tipCap);
+  }
 
   return wing;
 }
@@ -198,7 +317,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     return g;
   };
 
-  const boltGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.028, 6));
+  const boltGeo = prepGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.028, 6), trackGeo);
   const colliderMat = new THREE.MeshBasicMaterial({ visible: false });
   localMaterials.push(colliderMat);
 
@@ -206,7 +325,6 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
   const colliders: THREE.Mesh[] = [];
   const byId = {} as Record<ModuleId, BuiltModule>;
 
-  // Helper to attach raycast collider on layer 1
   const addCollider = (
     group: THREE.Group,
     spec: StationModuleSpec,
@@ -231,38 +349,49 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Lathe machined titanium 6-port central pressure node
+    // Lathe machined titanium 6-port central pressure node with stepped chamfer rings
     const corePoints = [
       new THREE.Vector2(0.0, -0.86),
-      new THREE.Vector2(0.48, -0.86),
+      new THREE.Vector2(0.46, -0.86),
+      new THREE.Vector2(0.52, -0.82),
       new THREE.Vector2(0.68, -0.7),
       new THREE.Vector2(0.84, -0.45),
-      new THREE.Vector2(0.88, 0.0),
+      new THREE.Vector2(0.88, -0.14),
+      new THREE.Vector2(0.9, 0.0),
+      new THREE.Vector2(0.88, 0.14),
       new THREE.Vector2(0.84, 0.45),
       new THREE.Vector2(0.68, 0.7),
-      new THREE.Vector2(0.46, 0.84),
-      new THREE.Vector2(0.0, 0.84),
+      new THREE.Vector2(0.48, 0.82),
+      new THREE.Vector2(0.44, 0.85),
+      new THREE.Vector2(0.0, 0.85),
     ];
-    const coreGeo = trackGeo(new THREE.LatheGeometry(corePoints, 24));
-    coreGeo.computeTangents();
+    const coreGeo = prepGeo(new THREE.LatheGeometry(corePoints, 28), trackGeo);
     const coreBody = new THREE.Mesh(coreGeo, materials.brushedTitanium);
     group.add(coreBody);
 
     // Octagonal carbon center structural rib
     const octShape = createRingShape(8, 1.0, 0.82, Math.PI / 8);
-    const octGeo = trackGeo(
+    const octGeo = prepGeo(
       new THREE.ExtrudeGeometry(octShape, {
-        depth: 0.28,
+        depth: 0.26,
         bevelEnabled: true,
         bevelSegments: 2,
-        bevelSize: 0.02,
-        bevelThickness: 0.02,
-      })
+        bevelSize: 0.022,
+        bevelThickness: 0.022,
+      }),
+      trackGeo
     );
     const octRib = new THREE.Mesh(octGeo, materials.carbonComposite);
     octRib.rotation.x = Math.PI / 2;
-    octRib.position.y = 0.14;
+    octRib.position.y = 0.13;
     group.add(octRib);
+
+    // Quilted silver MLI belly ring collar proudly wrapping lower taper
+    const coreWrapGeo = prepGeo(new THREE.TorusGeometry(0.755, 0.045, 12, 28), trackGeo);
+    const coreWrap = new THREE.Mesh(coreWrapGeo, materials.silverFoil);
+    coreWrap.rotation.x = Math.PI / 2;
+    coreWrap.position.y = -0.6;
+    group.add(coreWrap);
 
     // 5 beveled 12-sided port collars (-X, +X, -Z, +Z, +Y)
     const portConfigs: Array<{ pos: [number, number, number]; rot: [number, number, number] }> = [
@@ -279,31 +408,50 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       group.add(collar);
     });
 
-    // Ventral dark ceramic keel
-    const keelGeo = trackGeo(new THREE.CylinderGeometry(0.62, 0.38, 0.24, 12));
+    // Stepped chamfered ventral dark ceramic keel + 4 beveled heat-tinted titanium fins
+    const keelProfile = [
+      new THREE.Vector2(0.0, -0.12),
+      new THREE.Vector2(0.36, -0.12),
+      new THREE.Vector2(0.42, -0.08),
+      new THREE.Vector2(0.58, 0.06),
+      new THREE.Vector2(0.62, 0.12),
+      new THREE.Vector2(0.0, 0.12),
+    ];
+    const keelGeo = prepGeo(new THREE.LatheGeometry(keelProfile, 16), trackGeo);
     const keel = new THREE.Mesh(keelGeo, materials.darkCeramicTiles);
     keel.position.y = -0.94;
     group.add(keel);
 
-    // 4 diagonal LatheGeometry oxygen/water recovery tanks + coolant conduits + cyan fiber strips
+    const keelFinGeo = prepGeo(createBeveledBoxGeometry(0.035, 0.1, 0.24, 0.006, 2), trackGeo);
+    for (let f = 0; f < 4; f++) {
+      const a = (f / 4) * Math.PI * 2;
+      const fin = new THREE.Mesh(keelFinGeo, materials.darkTitanium);
+      fin.position.set(Math.cos(a) * 0.48, -0.95, Math.sin(a) * 0.48);
+      fin.rotation.y = -a + Math.PI / 2;
+      group.add(fin);
+    }
+
+    // 4 diagonal LatheGeometry oxygen/water recovery tanks + quilted silver & gold MLI + beveled brackets
     const tankProfile = [
       new THREE.Vector2(0.0, -0.34),
-      new THREE.Vector2(0.14, -0.32),
-      new THREE.Vector2(0.18, -0.22),
+      new THREE.Vector2(0.13, -0.32),
+      new THREE.Vector2(0.175, -0.24),
       new THREE.Vector2(0.18, 0.22),
-      new THREE.Vector2(0.14, 0.32),
+      new THREE.Vector2(0.13, 0.32),
       new THREE.Vector2(0.0, 0.34),
     ];
-    const tankGeo = trackGeo(new THREE.LatheGeometry(tankProfile, 16));
-    const bandGeo = trackGeo(new THREE.TorusGeometry(0.185, 0.015, 8, 20));
-    const fiberGeo = trackGeo(new THREE.BoxGeometry(0.02, 0.38, 0.02));
+    const tankGeo = prepGeo(new THREE.LatheGeometry(tankProfile, 20), trackGeo);
+    const bandGeo = prepGeo(new THREE.TorusGeometry(0.188, 0.017, 10, 22), trackGeo);
+    const silverSleeveGeo = prepGeo(new THREE.CylinderGeometry(0.194, 0.194, 0.18, 20), trackGeo);
+    const fiberGeo = prepGeo(createBeveledBoxGeometry(0.026, 0.36, 0.026, 0.005, 1), trackGeo);
+    const valveCapGeo = prepGeo(new THREE.CylinderGeometry(0.045, 0.06, 0.06, 12), trackGeo);
     const conduitCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, -0.28, 0.16),
       new THREE.Vector3(0.12, -0.1, 0.21),
       new THREE.Vector3(0.12, 0.14, 0.21),
       new THREE.Vector3(0, 0.28, 0.16),
     ]);
-    const conduitGeo = trackGeo(new THREE.TubeGeometry(conduitCurve, 16, 0.016, 8, false));
+    const conduitGeo = prepGeo(new THREE.TubeGeometry(conduitCurve, 16, 0.016, 8, false), trackGeo);
 
     const tankAssemblies: Array<{ group: THREE.Group; basePos: THREE.Vector3; dir: THREE.Vector3 }> = [];
     const tankAngles = [
@@ -322,15 +470,22 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       const tankMesh = new THREE.Mesh(tankGeo, materials.ceramicShield);
       tankGroup.add(tankMesh);
 
+      const silverSleeve = new THREE.Mesh(silverSleeveGeo, materials.silverFoil);
+      tankGroup.add(silverSleeve);
+
       const bandTop = new THREE.Mesh(bandGeo, materials.goldKapton);
       bandTop.rotation.x = Math.PI / 2;
-      bandTop.position.y = 0.16;
+      bandTop.position.y = 0.17;
       tankGroup.add(bandTop);
 
       const bandBot = new THREE.Mesh(bandGeo, materials.goldKapton);
       bandBot.rotation.x = Math.PI / 2;
-      bandBot.position.y = -0.16;
+      bandBot.position.y = -0.17;
       tankGroup.add(bandBot);
+
+      const valveCap = new THREE.Mesh(valveCapGeo, materials.darkTitanium);
+      valveCap.position.y = 0.35;
+      tankGroup.add(valveCap);
 
       const conduit = new THREE.Mesh(conduitGeo, materials.coolantConduit);
       tankGroup.add(conduit);
@@ -377,74 +532,118 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Ceramic-shielded LatheGeometry hull oriented along -X
+    // Chalky porous ceramic-shielded LatheGeometry hull oriented along -X
     const hullProfile = [
       new THREE.Vector2(0.0, -0.98),
-      new THREE.Vector2(0.42, -0.95),
+      new THREE.Vector2(0.4, -0.95),
       new THREE.Vector2(0.62, -0.78),
       new THREE.Vector2(0.64, 0.72),
       new THREE.Vector2(0.46, 0.92),
       new THREE.Vector2(0.0, 0.92),
     ];
-    const hullGeo = trackGeo(new THREE.LatheGeometry(hullProfile, 24));
-    hullGeo.computeTangents();
+    const hullGeo = prepGeo(new THREE.LatheGeometry(hullProfile, 28), trackGeo);
     const hull = new THREE.Mesh(hullGeo, materials.ceramicShield);
     hull.rotation.z = -Math.PI / 2;
     group.add(hull);
 
-    // Aft & fore Titanium adapter rings
+    // Quilted silver MLI thermal collar cleanly proud around cylindrical hull section
+    const aftWrapGeo = prepGeo(new THREE.CylinderGeometry(0.668, 0.668, 0.16, 28), trackGeo);
+    const aftWrap = new THREE.Mesh(aftWrapGeo, materials.silverFoil);
+    aftWrap.rotation.z = -Math.PI / 2;
+    aftWrap.position.x = -0.64;
+    group.add(aftWrap);
+
     const collar = buildPortCollar(materials, boltGeo, trackGeo);
     collar.position.set(0.92, 0, 0);
     collar.rotation.y = Math.PI / 2;
     group.add(collar);
 
-    // 3 carbon Whipple ribs
-    const ribGeo = trackGeo(new THREE.TorusGeometry(0.655, 0.032, 10, 28));
-    [-0.48, 0.0, 0.48].forEach((rx) => {
+    // 3 carbon Whipple ribs (clear of aftWrap [-0.72, -0.56])
+    const ribGeo = prepGeo(new THREE.TorusGeometry(0.655, 0.032, 12, 28), trackGeo);
+    [-0.44, 0.0, 0.46].forEach((rx) => {
       const rib = new THREE.Mesh(ribGeo, materials.carbonComposite);
       rib.rotation.y = Math.PI / 2;
       rib.position.x = rx;
       group.add(rib);
     });
 
-    // Dorsal dark titanium payload rack
-    const rackGeo = trackGeo(new THREE.BoxGeometry(1.18, 0.22, 0.56));
+    // Multi-part beveled dorsal science payload bay (strictly non-overlapping Y layers)
+    const rackGeo = prepGeo(createBeveledBoxGeometry(1.16, 0.14, 0.56, 0.02, 2), trackGeo);
     const rack = new THREE.Mesh(rackGeo, materials.darkTitanium);
-    rack.position.set(-0.08, 0.68, 0);
+    rack.position.set(-0.08, 0.63, 0);
     group.add(rack);
 
-    // Recessed optical spectrometer lens + housing
-    const bezelGeo = trackGeo(new THREE.CylinderGeometry(0.22, 0.24, 0.14, 20));
+    // Left quilted gold Kapton thermal enclosure sitting cleanly on rack top (y=0.70)
+    const bayGoldGeo = prepGeo(createBeveledBoxGeometry(0.36, 0.115, 0.48, 0.016, 2), trackGeo);
+    const bayGold = new THREE.Mesh(bayGoldGeo, materials.goldKapton);
+    bayGold.position.set(-0.42, 0.752, 0);
+    group.add(bayGold);
+
+    // Right quilted silver MLI thermal bay sitting cleanly on rack top with 0.12m gap from gold bay
+    const bayBlanketGeo = prepGeo(createBeveledBoxGeometry(0.56, 0.13, 0.5, 0.018, 2), trackGeo);
+    const bayBlanket = new THREE.Mesh(bayBlanketGeo, materials.silverFoil);
+    bayBlanket.position.set(0.16, 0.76, 0);
+    group.add(bayBlanket);
+
+    // Machined titanium riser stanchions supporting the upper heat-tinted radiator bridge
+    const stanchionGeo = prepGeo(createBeveledBoxGeometry(0.045, 0.15, 0.34, 0.006, 1), trackGeo);
+    for (const sx of [-0.18, 0.47]) {
+      const stanchion = new THREE.Mesh(stanchionGeo, materials.darkTitanium);
+      stanchion.position.set(sx, 0.77, 0);
+      group.add(stanchion);
+    }
+
+    const bayTrimGeo = prepGeo(createBeveledBoxGeometry(0.98, 0.032, 0.32, 0.008, 2), trackGeo);
+    const bayTrim = new THREE.Mesh(bayTrimGeo, materials.brushedTitanium);
+    bayTrim.position.set(-0.08, 0.858, 0);
+    group.add(bayTrim);
+
+    // Recessed optical spectrometer lens + open beveled housing + gold thermal bezel
+    const bezelGeo = prepGeo(new THREE.CylinderGeometry(0.215, 0.245, 0.14, 24, 1, true), trackGeo);
     const bezel = new THREE.Mesh(bezelGeo, materials.darkTitanium);
     bezel.rotation.x = Math.PI / 2;
     bezel.position.set(-0.22, 0.06, 0.62);
     group.add(bezel);
 
-    const lensGeo = trackGeo(new THREE.SphereGeometry(0.18, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.45));
+    const specBackGeo = prepGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.04, 20), trackGeo);
+    const specBack = new THREE.Mesh(specBackGeo, materials.darkCeramicTiles);
+    specBack.rotation.x = Math.PI / 2;
+    specBack.position.set(-0.22, 0.06, 0.56);
+    group.add(specBack);
+
+    const goldRingGeo = prepGeo(new THREE.TorusGeometry(0.215, 0.016, 10, 24), trackGeo);
+    const goldRing = new THREE.Mesh(goldRingGeo, materials.goldKapton);
+    goldRing.position.set(-0.22, 0.06, 0.69);
+    group.add(goldRing);
+
+    const lensGeo = prepGeo(
+      new THREE.SphereGeometry(0.185, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.45),
+      trackGeo
+    );
     const lens = new THREE.Mesh(lensGeo, materials.tintedGlass);
     lens.rotation.x = Math.PI / 2;
-    lens.position.set(-0.22, 0.06, 0.61);
+    lens.position.set(-0.22, 0.06, 0.625);
     lens.renderOrder = 2;
     group.add(lens);
 
-    const specCoreGeo = trackGeo(new THREE.CylinderGeometry(0.12, 0.12, 0.08, 16));
+    const specCoreGeo = prepGeo(new THREE.CylinderGeometry(0.115, 0.115, 0.04, 16), trackGeo);
     const specCore = new THREE.Mesh(specCoreGeo, materials.cyanFiber);
     specCore.rotation.x = Math.PI / 2;
-    specCore.position.set(-0.22, 0.06, 0.54);
+    specCore.position.set(-0.22, 0.06, 0.605);
     group.add(specCore);
 
-    // Cryogenic TubeGeometry loop
+    // Cryogenic TubeGeometry loop + mounting clamps
     const cryoCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.62, -0.35, 0.56),
       new THREE.Vector3(-0.32, -0.58, 0.52),
       new THREE.Vector3(0.28, -0.58, 0.52),
       new THREE.Vector3(0.56, -0.35, 0.56),
     ]);
-    const cryoGeo = trackGeo(new THREE.TubeGeometry(cryoCurve, 24, 0.028, 10, false));
+    const cryoGeo = prepGeo(new THREE.TubeGeometry(cryoCurve, 24, 0.028, 10, false), trackGeo);
     const cryo = new THREE.Mesh(cryoGeo, materials.coolantConduit);
     group.add(cryo);
 
-    // Port deployable 4x2 segmented solar wing (telescopes -0.72 along X on scatter)
+    // Port deployable 4x2 segmented solar wing
     const solarWing = buildSolarWing(-1, materials, trackGeo);
     const solarBaseX = -0.96;
     solarWing.position.set(solarBaseX, 0, 0);
@@ -483,7 +682,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Brushed titanium hull along +X
+    // Heat-tinted titanium hull along +X
     const hullProfile = [
       new THREE.Vector2(0.0, -0.92),
       new THREE.Vector2(0.46, -0.92),
@@ -492,8 +691,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       new THREE.Vector2(0.44, 0.94),
       new THREE.Vector2(0.0, 0.96),
     ];
-    const hullGeo = trackGeo(new THREE.LatheGeometry(hullProfile, 24));
-    hullGeo.computeTangents();
+    const hullGeo = prepGeo(new THREE.LatheGeometry(hullProfile, 28), trackGeo);
     const hull = new THREE.Mesh(hullGeo, materials.brushedTitanium);
     hull.rotation.z = -Math.PI / 2;
     group.add(hull);
@@ -504,15 +702,21 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     collar.rotation.y = -Math.PI / 2;
     group.add(collar);
 
-    // Gold Kapton vibration-isolation damper ring
-    const damperGeo = trackGeo(new THREE.CylinderGeometry(0.67, 0.67, 0.24, 24));
+    // Quilted gold Kapton vibration-isolation damper + silver MLI thermal collar
+    const damperGeo = prepGeo(new THREE.CylinderGeometry(0.675, 0.675, 0.24, 24), trackGeo);
     const damper = new THREE.Mesh(damperGeo, materials.goldKapton);
     damper.rotation.z = Math.PI / 2;
     damper.position.x = -0.35;
     group.add(damper);
 
-    // Carbon flywheel exoskeleton rings
-    const exoGeo = trackGeo(new THREE.TorusGeometry(0.71, 0.042, 12, 28));
+    const silverCollarGeo = prepGeo(new THREE.CylinderGeometry(0.672, 0.672, 0.16, 28), trackGeo);
+    const silverCollar = new THREE.Mesh(silverCollarGeo, materials.silverFoil);
+    silverCollar.rotation.z = Math.PI / 2;
+    silverCollar.position.x = 0.62;
+    group.add(silverCollar);
+
+    // Carbon flywheel exoskeleton rings + machined steel brackets
+    const exoGeo = prepGeo(new THREE.TorusGeometry(0.71, 0.042, 12, 28), trackGeo);
     [0.05, 0.45].forEach((ex) => {
       const exo = new THREE.Mesh(exoGeo, materials.carbonComposite);
       exo.rotation.y = Math.PI / 2;
@@ -521,22 +725,30 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     });
 
     // Amber flywheel telemetry stripe
-    const stripeGeo = trackGeo(new THREE.TorusGeometry(0.66, 0.015, 8, 24));
+    const stripeGeo = prepGeo(new THREE.TorusGeometry(0.66, 0.015, 8, 24), trackGeo);
     const stripe = new THREE.Mesh(stripeGeo, materials.amberIndicator);
     stripe.rotation.y = Math.PI / 2;
     stripe.position.x = 0.25;
     group.add(stripe);
 
-    // 4-louver white thermal radiator fin array (lifts +0.38 on Y on scatter)
+    // 4-louver chalky white beveled thermal radiator fin array + coolant pipes
     const radiatorGroup = new THREE.Group();
     const radBaseY = 0.78;
     radiatorGroup.position.set(0.1, radBaseY, 0);
 
-    const radSpineGeo = trackGeo(new THREE.BoxGeometry(1.15, 0.08, 0.14));
+    const radSpineGeo = prepGeo(createBeveledBoxGeometry(1.16, 0.08, 0.16, 0.012, 2), trackGeo);
     const radSpine = new THREE.Mesh(radSpineGeo, materials.darkTitanium);
     radiatorGroup.add(radSpine);
 
-    const louverGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.025, 0.92));
+    const headerPipeGeo = prepGeo(new THREE.CylinderGeometry(0.018, 0.018, 1.12, 10), trackGeo);
+    for (const hz of [-0.09, 0.09]) {
+      const pipe = new THREE.Mesh(headerPipeGeo, materials.coolantConduit);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(0, 0.045, hz);
+      radiatorGroup.add(pipe);
+    }
+
+    const louverGeo = prepGeo(createBeveledBoxGeometry(0.24, 0.024, 0.92, 0.005, 2), trackGeo);
     for (let i = 0; i < 4; i++) {
       const louver = new THREE.Mesh(louverGeo, materials.radiatorWhite);
       louver.position.set(-0.42 + i * 0.28, 0.12, 0);
@@ -545,7 +757,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     }
     group.add(radiatorGroup);
 
-    // Starboard 4x2 segmented solar wing (telescopes +0.72 along X on scatter)
+    // Starboard 4x2 segmented solar wing
     const solarWing = buildSolarWing(1, materials, trackGeo);
     const solarBaseX = 0.96;
     solarWing.position.set(solarBaseX, 0, 0);
@@ -585,7 +797,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Elongated ceramic hull along -Z
+    // Elongated chalky porous ceramic hull along -Z
     const hullProfile = [
       new THREE.Vector2(0.0, -1.16),
       new THREE.Vector2(0.45, -1.14),
@@ -594,35 +806,49 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       new THREE.Vector2(0.48, 1.08),
       new THREE.Vector2(0.0, 1.08),
     ];
-    const hullGeo = trackGeo(new THREE.LatheGeometry(hullProfile, 24));
-    hullGeo.computeTangents();
+    const hullGeo = prepGeo(new THREE.LatheGeometry(hullProfile, 28), trackGeo);
     const hull = new THREE.Mesh(hullGeo, materials.ceramicShield);
     hull.rotation.x = Math.PI / 2;
     group.add(hull);
 
-    // Forward berthing collar (+Z facing core)
+    // Forward berthing collar (+Z facing core) + quilted silver MLI transition blanket
     const collar = buildPortCollar(materials, boltGeo, trackGeo);
     collar.position.set(0, 0, 1.08);
     group.add(collar);
 
-    // Dark ceramic belly shield
-    const bellyGeo = trackGeo(new THREE.BoxGeometry(0.84, 0.2, 1.72));
+    const fwdSilverGeo = prepGeo(new THREE.CylinderGeometry(0.708, 0.708, 0.18, 28), trackGeo);
+    const fwdSilver = new THREE.Mesh(fwdSilverGeo, materials.silverFoil);
+    fwdSilver.rotation.x = Math.PI / 2;
+    fwdSilver.position.set(0, 0, 0.76);
+    group.add(fwdSilver);
+
+    // Beveled dark ceramic belly shield + twin titanium Whipple bumper rails
+    const bellyGeo = prepGeo(createBeveledBoxGeometry(0.84, 0.2, 1.68, 0.025, 2), trackGeo);
     const belly = new THREE.Mesh(bellyGeo, materials.darkCeramicTiles);
-    belly.position.set(0, -0.64, -0.05);
+    belly.position.set(0, -0.63, -0.05);
     group.add(belly);
 
-    // Port & starboard sleep pod blisters with warm amber circadian slit windows
+    const railGeo = prepGeo(createBeveledBoxGeometry(0.06, 0.07, 1.56, 0.01, 2), trackGeo);
+    for (const rx of [-0.42, 0.42]) {
+      const rail = new THREE.Mesh(railGeo, materials.darkTitanium);
+      rail.position.set(rx, -0.58, -0.05);
+      group.add(rail);
+    }
+
+    // Port & starboard beveled sleep pod blisters with recessed beveled window bezels
     const podShape = createPolygonShape(6, 0.34, Math.PI / 6);
-    const podGeo = trackGeo(
+    const podGeo = prepGeo(
       new THREE.ExtrudeGeometry(podShape, {
         depth: 1.12,
         bevelEnabled: true,
         bevelSegments: 2,
-        bevelSize: 0.04,
-        bevelThickness: 0.04,
-      })
+        bevelSize: 0.045,
+        bevelThickness: 0.045,
+      }),
+      trackGeo
     );
-    const slitGeo = trackGeo(new THREE.BoxGeometry(0.035, 0.07, 0.72));
+    const bezelWinGeo = prepGeo(createBeveledBoxGeometry(0.048, 0.12, 0.8, 0.01, 2), trackGeo);
+    const slitGeo = prepGeo(createBeveledBoxGeometry(0.028, 0.062, 0.7, 0.005, 1), trackGeo);
 
     const buildPod = (side: 1 | -1) => {
       const pod = new THREE.Group();
@@ -633,8 +859,12 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       shell.position.z = -0.56;
       pod.add(shell);
 
+      const bezel = new THREE.Mesh(bezelWinGeo, materials.darkTitanium);
+      bezel.position.set(side * 0.31, 0.05, 0);
+      pod.add(bezel);
+
       const slit = new THREE.Mesh(slitGeo, materials.amberIndicator);
-      slit.position.set(side * 0.31, 0.05, 0);
+      slit.position.set(side * 0.33, 0.05, 0);
       pod.add(slit);
 
       group.add(pod);
@@ -643,8 +873,15 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const portPod = buildPod(-1);
     const stbdPod = buildPod(1);
 
-    // Aft gold Kapton thruster shroud
-    const shroudGeo = trackGeo(new THREE.CylinderGeometry(0.46, 0.56, 0.34, 20));
+    // Aft quilted gold Kapton thruster shroud
+    const shroudProfile = [
+      new THREE.Vector2(0.0, -0.18),
+      new THREE.Vector2(0.45, -0.18),
+      new THREE.Vector2(0.56, 0.0),
+      new THREE.Vector2(0.58, 0.17),
+      new THREE.Vector2(0.0, 0.17),
+    ];
+    const shroudGeo = prepGeo(new THREE.LatheGeometry(shroudProfile, 24), trackGeo);
     const shroud = new THREE.Mesh(shroudGeo, materials.goldKapton);
     shroud.rotation.x = Math.PI / 2;
     shroud.position.set(0, 0, -1.24);
@@ -683,54 +920,63 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Dark titanium base ring
-    const baseGeo = trackGeo(new THREE.CylinderGeometry(0.58, 0.64, 0.24, 14));
+    // Heat-tinted dark titanium base ring + quilted silver MLI collar
+    const baseGeo = prepGeo(new THREE.CylinderGeometry(0.58, 0.64, 0.24, 16), trackGeo);
     const base = new THREE.Mesh(baseGeo, materials.darkTitanium);
     base.position.y = -0.26;
     group.add(base);
+
+    const baseSilverGeo = prepGeo(new THREE.TorusGeometry(0.605, 0.025, 10, 24), trackGeo);
+    const baseSilver = new THREE.Mesh(baseSilverGeo, materials.silverFoil);
+    baseSilver.rotation.x = Math.PI / 2;
+    baseSilver.position.y = -0.16;
+    group.add(baseSilver);
 
     const collar = buildPortCollar(materials, boltGeo, trackGeo);
     collar.position.set(0, -0.38, 0);
     collar.rotation.x = Math.PI / 2;
     group.add(collar);
 
-    // Internal carbon flight deck console + glowing cyan HUD arc visible through glass
-    const consoleGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.42, 0.14, 12));
+    // Internal carbon flight deck console + glowing cyan HUD arc
+    const consoleGeo = prepGeo(new THREE.CylinderGeometry(0.34, 0.42, 0.14, 12), trackGeo);
     const consoleMesh = new THREE.Mesh(consoleGeo, materials.carbonComposite);
     consoleMesh.position.y = -0.08;
     group.add(consoleMesh);
 
-    const hudArcGeo = trackGeo(new THREE.TorusGeometry(0.28, 0.014, 8, 24, Math.PI * 1.35));
+    const hudArcGeo = prepGeo(
+      new THREE.TorusGeometry(0.28, 0.014, 8, 24, Math.PI * 1.35),
+      trackGeo
+    );
     const hudArc = new THREE.Mesh(hudArcGeo, materials.cyanFiber);
     hudArc.rotation.x = Math.PI / 2;
     hudArc.rotation.z = Math.PI * 0.8;
     hudArc.position.y = 0.04;
     group.add(hudArc);
 
-    // 7-faceted tintedGlass cupola dome + titanium mullions + crown ring + Kapton skirt (lifts +0.36 on Y)
+    // 7-faceted tintedGlass cupola dome + beveled titanium mullions + crown ring + Kapton skirt
     const domeGroup = new THREE.Group();
     const domeBaseY = 0.02;
     domeGroup.position.y = domeBaseY;
 
-    const skirtGeo = trackGeo(new THREE.CylinderGeometry(0.54, 0.58, 0.1, 14));
+    const skirtGeo = prepGeo(new THREE.CylinderGeometry(0.54, 0.585, 0.11, 16), trackGeo);
     const skirt = new THREE.Mesh(skirtGeo, materials.goldKapton);
     skirt.position.y = -0.1;
     domeGroup.add(skirt);
 
-    const glassDomeGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.52, 0.38, 7));
+    const glassDomeGeo = prepGeo(new THREE.CylinderGeometry(0.32, 0.52, 0.38, 7), trackGeo);
     const glassDome = new THREE.Mesh(glassDomeGeo, materials.tintedGlass);
     glassDome.position.y = 0.14;
     glassDome.renderOrder = 3;
     domeGroup.add(glassDome);
 
-    const topWindowGeo = trackGeo(new THREE.CylinderGeometry(0.29, 0.29, 0.03, 7));
+    const topWindowGeo = prepGeo(new THREE.CylinderGeometry(0.29, 0.29, 0.03, 7), trackGeo);
     const topWindow = new THREE.Mesh(topWindowGeo, materials.tintedGlass);
     topWindow.position.y = 0.34;
     topWindow.renderOrder = 3;
     domeGroup.add(topWindow);
 
-    // 7 brushed titanium mullions
-    const mullionGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.43, 0.05));
+    // 7 chamfered/beveled brushed titanium mullions
+    const mullionGeo = prepGeo(createBeveledBoxGeometry(0.044, 0.44, 0.056, 0.008, 2), trackGeo);
     for (let i = 0; i < 7; i++) {
       const a = (i / 7) * Math.PI * 2 + Math.PI / 7;
       const m = new THREE.Mesh(mullionGeo, materials.brushedTitanium);
@@ -741,14 +987,15 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     }
 
     const crownRingShape = createRingShape(7, 0.34, 0.25);
-    const crownGeo = trackGeo(
+    const crownGeo = prepGeo(
       new THREE.ExtrudeGeometry(crownRingShape, {
         depth: 0.06,
         bevelEnabled: true,
         bevelSegments: 2,
         bevelSize: 0.012,
         bevelThickness: 0.012,
-      })
+      }),
+      trackGeo
     );
     const crown = new THREE.Mesh(crownGeo, materials.brushedTitanium);
     crown.rotation.x = Math.PI / 2;
@@ -757,8 +1004,8 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
 
     group.add(domeGroup);
 
-    // Aft gold-dish comms mast
-    const mastGeo = trackGeo(new THREE.CylinderGeometry(0.025, 0.03, 0.44, 10));
+    // Aft quilted gold-dish comms mast + feed horn + gimbal knuckle
+    const mastGeo = prepGeo(new THREE.CylinderGeometry(0.025, 0.032, 0.44, 12), trackGeo);
     const mast = new THREE.Mesh(mastGeo, materials.carbonComposite);
     mast.position.set(0, 0.36, -0.52);
     mast.rotation.x = -0.25;
@@ -770,11 +1017,17 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       new THREE.Vector2(0.24, 0.09),
       new THREE.Vector2(0.26, 0.11),
     ];
-    const dishGeo = trackGeo(new THREE.LatheGeometry(dishProfile, 18));
+    const dishGeo = prepGeo(new THREE.LatheGeometry(dishProfile, 20), trackGeo);
     const dish = new THREE.Mesh(dishGeo, materials.goldKapton);
     dish.position.set(0, 0.56, -0.58);
     dish.rotation.x = 0.85;
     group.add(dish);
+
+    const feedHornGeo = prepGeo(new THREE.CylinderGeometry(0.012, 0.024, 0.12, 10), trackGeo);
+    const feedHorn = new THREE.Mesh(feedHornGeo, materials.silverFoil);
+    feedHorn.position.set(0, 0.62, -0.51);
+    feedHorn.rotation.x = 0.85;
+    group.add(feedHorn);
 
     const anchor = new THREE.Object3D();
     anchor.position.set(0, 0.52, 0.35);
@@ -808,7 +1061,7 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const group = new THREE.Group();
     group.position.set(...spec.assembledPos);
 
-    // Stepped titanium airlock at +Z
+    // Stepped heat-tinted titanium airlock at +Z
     const airlockProfile = [
       new THREE.Vector2(0.0, -0.96),
       new THREE.Vector2(0.48, -0.96),
@@ -819,11 +1072,17 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       new THREE.Vector2(0.44, 0.72),
       new THREE.Vector2(0.0, 0.72),
     ];
-    const airlockGeo = trackGeo(new THREE.LatheGeometry(airlockProfile, 24));
-    airlockGeo.computeTangents();
+    const airlockGeo = prepGeo(new THREE.LatheGeometry(airlockProfile, 28), trackGeo);
     const airlockHull = new THREE.Mesh(airlockGeo, materials.brushedTitanium);
     airlockHull.rotation.x = Math.PI / 2;
     group.add(airlockHull);
+
+    // Quilted silver MLI thermal wrap cleanly proud on forward neck
+    const neckWrapGeo = prepGeo(new THREE.CylinderGeometry(0.588, 0.588, 0.34, 28), trackGeo);
+    const neckWrap = new THREE.Mesh(neckWrapGeo, materials.silverFoil);
+    neckWrap.rotation.x = Math.PI / 2;
+    neckWrap.position.set(0, 0, 0.32);
+    group.add(neckWrap);
 
     // Aft berthing collar connecting to core
     const aftCollar = buildPortCollar(materials, boltGeo, trackGeo);
@@ -831,11 +1090,22 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     aftCollar.rotation.y = Math.PI;
     group.add(aftCollar);
 
-    // Dorsal dark ceramic EVA hatch with gold Kapton grab handle
-    const hatchFrameGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.12, 0.58));
+    // Beveled chamfered dorsal dark ceramic EVA hatch + recessed titanium coaming + locking wheel
+    const hatchCoamingGeo = prepGeo(createBeveledBoxGeometry(0.58, 0.1, 0.62, 0.018, 2), trackGeo);
+    const hatchCoaming = new THREE.Mesh(hatchCoamingGeo, materials.darkTitanium);
+    hatchCoaming.position.set(0, 0.59, -0.35);
+    group.add(hatchCoaming);
+
+    const hatchFrameGeo = prepGeo(createBeveledBoxGeometry(0.48, 0.08, 0.52, 0.016, 2), trackGeo);
     const hatchFrame = new THREE.Mesh(hatchFrameGeo, materials.darkCeramicTiles);
-    hatchFrame.position.set(0, 0.62, -0.35);
+    hatchFrame.position.set(0, 0.64, -0.35);
     group.add(hatchFrame);
+
+    const wheelGeo = prepGeo(new THREE.TorusGeometry(0.075, 0.012, 8, 16), trackGeo);
+    const wheel = new THREE.Mesh(wheelGeo, materials.fastenerSteel);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(0, 0.69, -0.42);
+    group.add(wheel);
 
     const handleCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.16, 0.68, -0.2),
@@ -843,11 +1113,11 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       new THREE.Vector3(0.16, 0.78, -0.2),
       new THREE.Vector3(0.16, 0.68, -0.2),
     ]);
-    const handleGeo = trackGeo(new THREE.TubeGeometry(handleCurve, 12, 0.018, 8, false));
+    const handleGeo = prepGeo(new THREE.TubeGeometry(handleCurve, 12, 0.018, 8, false), trackGeo);
     const handle = new THREE.Mesh(handleGeo, materials.goldKapton);
     group.add(handle);
 
-    // Forward active berthing collar with 4 tilted gold Kapton petals + amber docking beacons (+0.48 Z scatter)
+    // Forward active berthing collar with 4 beveled gold Kapton petals + alignment pins + amber beacons
     const berthingGroup = new THREE.Group();
     const berthBaseZ = 0.78;
     berthingGroup.position.set(0, 0, berthBaseZ);
@@ -855,8 +1125,9 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
     const fwdCollar = buildPortCollar(materials, boltGeo, trackGeo);
     berthingGroup.add(fwdCollar);
 
-    const petalGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.04, 0.28));
-    const beaconGeo = trackGeo(new THREE.SphereGeometry(0.032, 10, 10));
+    const petalGeo = prepGeo(createBeveledBoxGeometry(0.22, 0.04, 0.28, 0.008, 2), trackGeo);
+    const pinGeo = prepGeo(new THREE.CylinderGeometry(0.01, 0.015, 0.09, 8), trackGeo);
+    const beaconGeo = prepGeo(new THREE.SphereGeometry(0.032, 10, 10), trackGeo);
 
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
@@ -867,6 +1138,11 @@ export function buildOrbitalStation(materials: StationMaterials): OrbitalStation
       petal.position.set(0, 0.45, 0.16);
       petal.rotation.x = -0.45;
       petalHolder.add(petal);
+
+      const pin = new THREE.Mesh(pinGeo, materials.fastenerSteel);
+      pin.position.set(0, 0.42, 0.26);
+      pin.rotation.x = Math.PI / 2 - 0.45;
+      petalHolder.add(pin);
 
       const beacon = new THREE.Mesh(beaconGeo, materials.amberIndicator);
       beacon.position.set(0, 0.54, 0.08);

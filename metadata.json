@@ -1,6 +1,6 @@
 {
   "name": "HabitForge",
-  "description": "Interactive 3D orbital habitat landing experience for HabitForge by TeamTitanX.StarForge.26.",
+  "description": "Interactive 3D orbital habitat landing experience for HabitForge by TeamTritonX.StarForge.26.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

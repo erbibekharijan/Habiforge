@@ -86,7 +86,7 @@ export default function App() {
               HabitForge
             </h1>
             <p className="font-mono-cad mt-0.5 text-[11px] tracking-wide text-slate-400 whitespace-nowrap">
-              TeamTitanX.StarForge.26
+              TeamTritonX.StarForge.26
             </p>
           </header>
 

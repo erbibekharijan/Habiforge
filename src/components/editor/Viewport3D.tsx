@@ -199,7 +199,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     keyLight.shadow.camera.right = 22;
     keyLight.shadow.camera.top = 22;
     keyLight.shadow.camera.bottom = -22;
-    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.015;
+    keyLight.shadow.radius = 2.4;
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.25);
@@ -532,7 +534,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const camDist = camera.position.distanceTo(controls.target);
       const showLbl =
         stateRef.current.showLabels3D &&
-        camDist < 19 &&
+        camDist < 15 &&
         !stateRef.current.insideMode &&
         !dragStateRef.current?.active;
 
@@ -851,16 +853,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                   labelRefs.current[z.id] = el;
                 }}
                 style={{ opacity: 0 }}
-                className={`absolute top-0 left-0 whitespace-nowrap border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                className={`absolute top-0 left-0 whitespace-nowrap border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   hasV
                     ? 'border-rose-500/60 bg-[#140A0E]/92 text-rose-200'
                     : isSel
                       ? 'border-sky-400/70 bg-[#0A1320]/95 text-sky-100'
-                      : 'border-zinc-700/80 bg-[#0E1015]/90 text-zinc-200'
+                      : 'border-zinc-700/80 bg-[#0E1015]/88 text-zinc-200'
                 }`}
               >
                 <span
-                  className="mr-1.5 inline-block h-1.5 w-1.5"
+                  className="mr-1 inline-block h-1.5 w-1.5"
                   style={{ backgroundColor: cat.color }}
                 />
                 {z.label}

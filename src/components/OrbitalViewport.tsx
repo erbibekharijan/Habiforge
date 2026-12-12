@@ -29,9 +29,9 @@ interface CalloutItem {
   opacity: number;
 }
 
-const CARD_WIDTH = 246;
-const CARD_HEIGHT = 74;
-const CARD_GAP = 14;
+const CARD_WIDTH = 178;
+const CARD_HEIGHT = 28;
+const CARD_GAP = 6;
 
 function cubicInOut(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -94,7 +94,7 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.98;
+    renderer.toneMappingExposure = 1.02;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
@@ -115,41 +115,48 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x04060a);
 
-    // Mandatory studio environment reflection
+    // Mandatory studio environment reflection (controlled intensity so soft shadows stay deep & contrasting)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.42;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // 3-Point Orbital / Studio Lighting Rig
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.3);
-    keyLight.position.set(9.5, 10.5, 8.2);
+    // High-contrast Orbital Sunlight + Cool Earthshine Rim with soft & contact shadows
+    const keyLight = new THREE.DirectionalLight(0xfff4e2, 3.05);
+    keyLight.position.set(8.6, 9.8, 7.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 32;
-    keyLight.shadow.camera.left = -6.8;
-    keyLight.shadow.camera.right = 6.8;
-    keyLight.shadow.camera.top = 6.8;
-    keyLight.shadow.camera.bottom = -6.8;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.far = 26;
+    keyLight.shadow.camera.left = -5.2;
+    keyLight.shadow.camera.right = 5.2;
+    keyLight.shadow.camera.top = 5.2;
+    keyLight.shadow.camera.bottom = -5.2;
+    keyLight.shadow.bias = -0.0002;
+    keyLight.shadow.normalBias = 0.012;
+    keyLight.shadow.radius = 3.4;
     scene.add(keyLight);
+    scene.add(keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.55);
-    rimLight.position.set(-9.0, -3.5, -8.5);
+    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.05);
+    rimLight.position.set(-9.5, -3.5, -8.5);
     scene.add(rimLight);
 
-    const hemiLight = new THREE.HemisphereLight(0x88b4e6, 0x090c12, 0.44);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.16);
+    fillLight.position.set(-5.5, -7.5, 5.5);
+    scene.add(fillLight);
+
+    const hemiLight = new THREE.HemisphereLight(0x9bbce6, 0x05070b, 0.16);
     scene.add(hemiLight);
 
     let rectLight: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      rectLight = new THREE.RectAreaLight(0xcbe2ff, 1.45, 7, 2.2);
-      rectLight.position.set(-4.5, 5.2, 4.5);
+      rectLight = new THREE.RectAreaLight(0xdbeafe, 0.22, 6.0, 1.8);
+      rectLight.position.set(-4.2, 5.0, 4.4);
       rectLight.lookAt(0, 0, 0);
       scene.add(rectLight);
     }
@@ -410,10 +417,17 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         }
       }
 
-      // Station gentle rotation & float
+      // Station gentle rotation, orbital sun sweep & float
       const motionScale = prefersReducedMotion ? 0.25 : 1;
-      station.root.rotation.y = elapsed * 0.075 * motionScale;
+      station.root.rotation.y = elapsed * 0.095 * motionScale;
       station.root.position.y = Math.sin(elapsed * 0.55) * 0.045 * motionScale;
+
+      // Subtle orbital sun azimuth/elevation shift so bevels, shadows, and reflections evolve realistically
+      const sunAz = 0.74 + Math.sin(elapsed * 0.11 * motionScale) * 0.32;
+      const sunEl = 9.4 + Math.cos(elapsed * 0.09 * motionScale) * 1.4;
+      keyLight.position.set(Math.cos(sunAz) * 11.4, sunEl, Math.sin(sunAz) * 11.4);
+      keyLight.target.position.copy(station.root.position);
+      keyLight.target.updateMatrixWorld();
 
       // Update each module's staggered assembly position, micro-scatter, and CAD guides
       let totalScatter = 0;
@@ -485,9 +499,9 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
       rightCluster.length = 0;
 
       const isCompact = viewWidth < 768;
-      const sideMargin = isCompact ? 14 : 24;
-      const topClamp = 98;
-      const bottomClamp = Math.max(topClamp + 40, viewHeight - 118 - CARD_HEIGHT);
+      const sideMargin = isCompact ? 12 : 16;
+      const topClamp = 88;
+      const bottomClamp = Math.max(topClamp + 40, viewHeight - 96 - CARD_HEIGHT);
 
       for (let i = 0; i < station.modules.length; i++) {
         const mod = station.modules[i];
@@ -504,7 +518,7 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         const showCallout =
           !launchingRef.current &&
           inFront &&
-          (overallScatter > 0.22 || isFocused);
+          (overallScatter > 0.38 || isFocused);
 
         item.anchorX = sx;
         item.anchorY = sy;
@@ -516,8 +530,8 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         }
 
         const targetOpacity =
-          overallScatter > 0.22
-            ? clamp01((overallScatter - 0.22) / 0.24)
+          overallScatter > 0.38
+            ? clamp01((overallScatter - 0.38) / 0.24)
             : isFocused
               ? 1
               : 0;
@@ -598,8 +612,8 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         const cardMidY = item.cardY + CARD_HEIGHT * 0.5;
         const elbowX =
           item.side === 'left'
-            ? cardEdgeX + Math.max(18, Math.min(48, (item.anchorX - cardEdgeX) * 0.42))
-            : cardEdgeX - Math.max(18, Math.min(48, (cardEdgeX - item.anchorX) * 0.42));
+            ? cardEdgeX + Math.max(12, Math.min(28, (item.anchorX - cardEdgeX) * 0.38))
+            : cardEdgeX - Math.max(12, Math.min(28, (cardEdgeX - item.anchorX) * 0.38));
 
         if (lineEl) {
           lineEl.setAttribute(
@@ -710,7 +724,7 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
         })}
       </svg>
 
-      {/* Projected Module Callout Cards (No backdrop-blur over WebGL) */}
+      {/* Projected Module Callout Tags (Compact single-line CAD tags; no viewport clutter) */}
       <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
         {STATION_MODULES.map((mod) => {
           const isActive = hoveredId === mod.id || selectedId === mod.id;
@@ -736,33 +750,53 @@ export const OrbitalViewport: React.FC<OrbitalViewportProps> = ({ launching }) =
               }}
               style={{
                 width: `${CARD_WIDTH}px`,
-                minHeight: `${CARD_HEIGHT}px`,
+                height: `${CARD_HEIGHT}px`,
                 opacity: 0,
               }}
-              className={`absolute top-0 left-0 cursor-pointer border px-3.5 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 ${
+              className={`absolute top-0 left-0 flex cursor-pointer items-center gap-2 border px-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 ${
                 isActive
-                  ? 'border-white/40 bg-[#080C14]/98'
-                  : 'border-white/16 bg-[#06090F]/95 hover:border-white/30'
+                  ? 'border-white/45 bg-[#080C14]/95'
+                  : 'border-white/14 bg-[#06090F]/88 hover:border-white/30'
               }`}
             >
-              <div className="flex items-baseline gap-2">
-                <span
-                  className="font-mono-cad text-[11px] font-medium tracking-wide"
-                  style={{ color: mod.accent }}
-                >
-                  {mod.index}
-                </span>
-                <span className="font-display text-[13px] font-semibold leading-tight text-slate-100">
-                  {mod.title}
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] leading-snug text-slate-400">
-                {mod.description}
-              </p>
+              <span
+                className="font-mono-cad shrink-0 text-[10px] font-medium tracking-wide"
+                style={{ color: mod.accent }}
+              >
+                {mod.index}
+              </span>
+              <span className="font-display truncate text-[11px] font-medium leading-none text-slate-100">
+                {mod.title}
+              </span>
             </button>
           );
         })}
       </div>
+
+      {/* Single Compact Focused Module Detail Readout (only shown on hover/select) */}
+      {(() => {
+        const focusedId = selectedId ?? hoveredId;
+        const focusedMod = focusedId ? STATION_MODULES.find((m) => m.id === focusedId) : null;
+        if (!focusedMod || launching) return null;
+        return (
+          <div className="pointer-events-none fixed top-5 right-5 z-30 max-w-[260px] border border-white/18 bg-[#070B12]/94 px-3.5 py-2.5 sm:top-7 sm:right-8">
+            <div className="flex items-baseline gap-2">
+              <span
+                className="font-mono-cad text-[10px] font-semibold tracking-wider"
+                style={{ color: focusedMod.accent }}
+              >
+                {focusedMod.index}
+              </span>
+              <span className="font-display text-xs font-semibold text-slate-100">
+                {focusedMod.title}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-slate-400">
+              {focusedMod.description}
+            </p>
+          </div>
+        );
+      })()}
     </div>
   );
 };
