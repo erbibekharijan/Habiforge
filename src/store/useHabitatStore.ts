@@ -7,6 +7,11 @@ import {
   findValidPlacementInModule,
 } from '@/src/engine/scoringEngine';
 import {
+  computeModulePositionForSide,
+  findOverlappingModules,
+  getDefaultNewModuleDimensions,
+} from '@/src/engine/geometryEngine';
+import {
   applySimulationMitigation,
   runHabitatSimulation,
 } from '@/src/engine/simulationEngine';
@@ -148,7 +153,7 @@ interface HabitatStoreState {
     gap: number,
     attached: boolean
   ) => void;
-  updateModule: (moduleId: string, patch: Partial<ModuleSpec>) => void;
+  updateModule: (moduleId: string, patch: Partial<ModuleSpec>, recordHistory?: boolean) => void;
   deleteModule: (moduleId: string) => void;
   updateHatch: (hatchId: string, patch: Partial<HatchSpec>) => void;
   addExternalExit: (moduleId: string, wall: HatchSpec['wall']) => void;
@@ -337,24 +342,6 @@ function wallForSide(side: ModuleAttachSide): {
       return { anchorWall: 'south', newWall: 'north' };
     case 'back':
       return { anchorWall: 'north', newWall: 'south' };
-  }
-}
-
-function computePositionForSide(
-  anchor: ModuleSpec,
-  mod: Pick<ModuleSpec, 'length' | 'width'>,
-  side: ModuleAttachSide,
-  gap: number
-): { x: number; z: number } {
-  switch (side) {
-    case 'left':
-      return { x: Number((anchor.x - anchor.length / 2 - mod.length / 2 - gap).toFixed(2)), z: anchor.z };
-    case 'right':
-      return { x: Number((anchor.x + anchor.length / 2 + mod.length / 2 + gap).toFixed(2)), z: anchor.z };
-    case 'front':
-      return { x: anchor.x, z: Number((anchor.z + anchor.width / 2 + mod.width / 2 + gap).toFixed(2)) };
-    case 'back':
-      return { x: anchor.x, z: Number((anchor.z - anchor.width / 2 - mod.width / 2 - gap).toFixed(2)) };
   }
 }
 
@@ -703,12 +690,10 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
         curr.modules[curr.modules.length - 1];
 
       const modIdx = curr.modules.length + 1;
-      const newLen = shape === 'spherical' ? 7.0 : 8.5;
-      const newWid = shape === 'spherical' ? 7.0 : 4.6;
-      const newHei = shape === 'spherical' ? 7.0 : 4.6;
+      const { length: newLen, width: newWid, height: newHei } = getDefaultNewModuleDimensions(shape);
 
       const pos = anchor
-        ? computePositionForSide(anchor, { length: newLen, width: newWid }, side, gap)
+        ? computeModulePositionForSide(anchor, { length: newLen, width: newWid }, side, gap)
         : { x: 0, z: 0 };
 
       const newMod: ModuleSpec = {
@@ -722,6 +707,17 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
         y: 0,
         z: pos.z,
       };
+
+      const overlapping = findOverlappingModules(newMod, curr.modules, 0.2);
+      if (overlapping.length > 0) {
+        set({
+          toastMessage: {
+            text: `Cannot add module on ${side} of ${anchor?.name ?? 'selected module'} — position overlaps ${overlapping[0].name}. Choose an open side or adjust the gap.`,
+            tone: 'warning',
+          },
+        });
+        return;
+      }
 
       const newHatches = [...curr.hatches];
       const newConnections = [...curr.connections];
@@ -811,7 +807,21 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
       if (!mod || !anchor || mod.id === anchor.id) return;
 
       const safeGap = Math.max(0.3, Math.min(10, gap));
-      const pos = computePositionForSide(anchor, mod, side, safeGap);
+      const pos = computeModulePositionForSide(anchor, mod, side, safeGap);
+      const overlapping = findOverlappingModules(
+        { id: mod.id, x: pos.x, z: pos.z, length: mod.length, width: mod.width },
+        curr.modules,
+        0.2
+      );
+      if (overlapping.length > 0) {
+        set({
+          toastMessage: {
+            text: `Cannot move ${mod.name} to ${side} of ${anchor.name} — position overlaps ${overlapping[0].name}.`,
+            tone: 'warning',
+          },
+        });
+        return;
+      }
       const walls = wallForSide(side);
 
       const nextModules = curr.modules.map((m) =>
@@ -895,12 +905,40 @@ export const useHabitatStore = create<HabitatStoreState>((set, get) => {
       });
     },
 
-    updateModule: (moduleId, patch) => {
+    updateModule: (moduleId, patch, recordHistory = true) => {
       const curr = get().design;
-      commitDesign({
-        ...curr,
-        modules: curr.modules.map((m) => (m.id === moduleId ? { ...m, ...patch } : m)),
-      });
+      const existing = curr.modules.find((m) => m.id === moduleId);
+      if (!existing) return;
+      const candidate: ModuleSpec = { ...existing, ...patch };
+      const footprintChanged =
+        patch.x !== undefined ||
+        patch.z !== undefined ||
+        patch.length !== undefined ||
+        patch.width !== undefined;
+      if (footprintChanged && recordHistory) {
+        const prevOverlaps = new Set(
+          findOverlappingModules(existing, curr.modules, 0.2).map((m) => m.id)
+        );
+        const newOverlaps = findOverlappingModules(candidate, curr.modules, 0.2).filter(
+          (m) => !prevOverlaps.has(m.id)
+        );
+        if (newOverlaps.length > 0) {
+          set({
+            toastMessage: {
+              text: `Cannot resize or move ${existing.name} — overlaps ${newOverlaps[0].name}.`,
+              tone: 'warning',
+            },
+          });
+          return;
+        }
+      }
+      commitDesign(
+        {
+          ...curr,
+          modules: curr.modules.map((m) => (m.id === moduleId ? candidate : m)),
+        },
+        recordHistory
+      );
     },
 
     deleteModule: (moduleId) => {

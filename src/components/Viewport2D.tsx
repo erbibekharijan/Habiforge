@@ -5,6 +5,7 @@ import { calculateValidBerthsForZone, computeSleepBerthGrid } from '@/src/engine
 import {
   boxesOverlap3D,
   computeSmartCompartmentFacingDeg,
+  findOverlappingModules,
   getEffectiveDimensions,
   getHatchLocalClearanceBox,
   getHatchWorldPosition,
@@ -45,7 +46,7 @@ interface Viewport2DProps {
   onSelectZone: (id: string | null) => void;
   onSelectHatch: (id: string | null) => void;
   onUpdateZone: (zoneId: string, patch: Partial<ZoneSpec>, recordHistory?: boolean) => void;
-  onUpdateModule?: (moduleId: string, patch: Partial<ModuleSpec>) => void;
+  onUpdateModule?: (moduleId: string, patch: Partial<ModuleSpec>, recordHistory?: boolean) => void;
   onDropNewZone?: (type: ZoneType, moduleId: string, coords: { x: number; z: number }) => void;
   onRequestContextMenu?: (menu: ViewportContextMenuRequest) => void;
 }
@@ -164,6 +165,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     origMod?: ModuleSpec;
     origPan?: { x: number; y: number };
     lastAttemptMove?: { moduleId: string; x: number; z: number };
+    lastAttemptModuleMove?: { x: number; z: number };
     lastAttemptSize?: { length: number; width: number };
     isDropValid?: boolean;
     moved?: boolean;
@@ -421,9 +423,30 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     }
 
     if (ds.mode === 'move_module' && ds.origMod && ds.moduleId && !readOnly && onUpdateModule) {
+      ds.moved = true;
       const nextX = snapVal(ds.origMod.x + dxM);
       const nextZ = snapVal(ds.origMod.z + dzM);
-      onUpdateModule(ds.moduleId, { x: nextX, z: nextZ });
+      const conflicts = findOverlappingModules(
+        { ...ds.origMod, x: nextX, z: nextZ },
+        design.modules,
+        0.2
+      );
+      ds.lastAttemptModuleMove = { x: nextX, z: nextZ };
+      ds.isDropValid = conflicts.length === 0;
+      setDragFeedback(
+        conflicts.length > 0
+          ? {
+              zoneId: ds.moduleId,
+              status: 'invalid',
+              message: `Overlaps ${conflicts[0].name} — release to snap back, keep dragging to open space`,
+            }
+          : {
+              zoneId: ds.moduleId,
+              status: 'valid',
+              message: 'Clear spot — release to place module',
+            }
+      );
+      onUpdateModule(ds.moduleId, { x: nextX, z: nextZ }, false);
       return;
     }
 
@@ -531,7 +554,18 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     }
 
     const ds = dragStateRef.current;
-    if (ds?.moved && ds.zoneId && ds.origZone) {
+    if (ds?.moved && ds.mode === 'move_module' && ds.moduleId && ds.origMod && onUpdateModule) {
+      if (ds.isDropValid && ds.lastAttemptModuleMove) {
+        onUpdateModule(ds.moduleId, { x: ds.origMod.x, z: ds.origMod.z }, false);
+        onUpdateModule(ds.moduleId, ds.lastAttemptModuleMove, true);
+      } else {
+        onUpdateModule(
+          ds.moduleId,
+          { x: ds.origMod.x, z: ds.origMod.z },
+          false
+        );
+      }
+    } else if (ds?.moved && ds.zoneId && ds.origZone) {
       if (ds.mode === 'move') {
         if (ds.isDropValid && ds.lastAttemptMove) {
           onUpdateZone(ds.zoneId, ds.lastAttemptMove, true);

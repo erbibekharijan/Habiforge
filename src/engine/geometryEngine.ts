@@ -327,3 +327,69 @@ export function edgeDistance2D(a: BoxBounds2D, b: BoxBounds2D): number {
   const dz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
   return Math.hypot(dx, dz);
 }
+
+export type ModulePlacementSide = 'left' | 'right' | 'front' | 'back';
+
+export function getDefaultNewModuleDimensions(
+  shape: ModuleSpec['shape']
+): { length: number; width: number; height: number } {
+  if (shape === 'spherical') {
+    return { length: 7.0, width: 7.0, height: 7.0 };
+  }
+  return { length: 8.5, width: 4.6, height: 4.6 };
+}
+
+export function computeModulePositionForSide(
+  anchor: Pick<ModuleSpec, 'x' | 'z' | 'length' | 'width'>,
+  mod: Pick<ModuleSpec, 'length' | 'width'>,
+  side: ModulePlacementSide,
+  gap: number
+): { x: number; z: number } {
+  switch (side) {
+    case 'left':
+      return {
+        x: Number((anchor.x - anchor.length / 2 - mod.length / 2 - gap).toFixed(2)),
+        z: anchor.z,
+      };
+    case 'right':
+      return {
+        x: Number((anchor.x + anchor.length / 2 + mod.length / 2 + gap).toFixed(2)),
+        z: anchor.z,
+      };
+    case 'front':
+      return {
+        x: anchor.x,
+        z: Number((anchor.z + anchor.width / 2 + mod.width / 2 + gap).toFixed(2)),
+      };
+    case 'back':
+      return {
+        x: anchor.x,
+        z: Number((anchor.z - anchor.width / 2 - mod.width / 2 - gap).toFixed(2)),
+      };
+  }
+}
+
+export function modulesOverlap2D(
+  a: Pick<ModuleSpec, 'x' | 'z' | 'length' | 'width'>,
+  b: Pick<ModuleSpec, 'x' | 'z' | 'length' | 'width'>,
+  minClearance = 0.2
+): boolean {
+  const overlapX =
+    Math.min(a.x + a.length / 2, b.x + b.length / 2) -
+    Math.max(a.x - a.length / 2, b.x - b.length / 2);
+  const overlapZ =
+    Math.min(a.z + a.width / 2, b.z + b.width / 2) -
+    Math.max(a.z - a.width / 2, b.z - b.width / 2);
+  return overlapX > -minClearance && overlapZ > -minClearance;
+}
+
+export function findOverlappingModules(
+  candidate: Pick<ModuleSpec, 'x' | 'z' | 'length' | 'width'> & { id?: string },
+  modules: ModuleSpec[],
+  minClearance = 0.2
+): ModuleSpec[] {
+  return modules.filter(
+    (other) => other.id !== candidate.id && modulesOverlap2D(candidate, other, minClearance)
+  );
+}
+

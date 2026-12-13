@@ -17,8 +17,13 @@ import {
   Calendar,
 } from 'lucide-react';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
+import {
+  computeModulePositionForSide,
+  findOverlappingModules,
+  getDefaultNewModuleDimensions,
+} from '@/src/engine/geometryEngine';
 import { ModuleAttachSide, useHabitatStore } from '@/src/store/useHabitatStore';
-import { HabitatShape } from '@/src/types/habitat';
+import { HabitatShape, ModuleSpec } from '@/src/types/habitat';
 
 const SIDES: Array<{ id: ModuleAttachSide; label: string }> = [
   { id: 'left', label: 'Left' },
@@ -104,6 +109,55 @@ export const RightPanel: React.FC = () => {
     const attached = pairConn ? pairConn.status !== 'detached' : false;
     return { anchor, otherModules, side, gap: Math.min(8.0, gap), attached };
   }, [selectedModule, design.modules, design.connections, chosenAnchorId]);
+
+  const repositionSideConflicts = useMemo(() => {
+    const map: Partial<Record<ModuleAttachSide, ModuleSpec | null>> = {};
+    if (!selectedModule || !relativeRelation) return map;
+    for (const s of SIDES) {
+      const pos = computeModulePositionForSide(
+        relativeRelation.anchor,
+        selectedModule,
+        s.id,
+        relativeRelation.gap
+      );
+      const conflicts = findOverlappingModules(
+        {
+          id: selectedModule.id,
+          x: pos.x,
+          z: pos.z,
+          length: selectedModule.length,
+          width: selectedModule.width,
+        },
+        design.modules,
+        0.2
+      );
+      map[s.id] = conflicts[0] ?? null;
+    }
+    return map;
+  }, [selectedModule, relativeRelation, design.modules]);
+
+  const addModuleSideConflicts = useMemo(() => {
+    const map: Partial<Record<ModuleAttachSide, ModuleSpec | null>> = {};
+    if (!selectedModule) return map;
+    const dims = getDefaultNewModuleDimensions(newModShape);
+    for (const s of SIDES) {
+      const pos = computeModulePositionForSide(selectedModule, dims, s.id, newModGap);
+      const conflicts = findOverlappingModules(
+        {
+          x: pos.x,
+          z: pos.z,
+          length: dims.length,
+          width: dims.width,
+        },
+        design.modules,
+        0.2
+      );
+      map[s.id] = conflicts[0] ?? null;
+    }
+    return map;
+  }, [selectedModule, newModShape, newModGap, design.modules]);
+
+  const selectedAddConflict = addModuleSideConflicts[newModSide] ?? null;
 
   const statusTone =
     effectiveScore.status === 'Optimal'
@@ -681,28 +735,40 @@ export const RightPanel: React.FC = () => {
                 <div>
                   <label className="mb-1 block text-xs text-hf-subtle">Placement Side</label>
                   <div className="grid grid-cols-4 gap-1">
-                    {SIDES.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() =>
-                          repositionModuleRelative(
-                            selectedModule.id,
-                            relativeRelation.anchor.id,
-                            s.id,
-                            relativeRelation.gap,
-                            relativeRelation.attached
-                          )
-                        }
-                        className={`rounded-[7px] border py-1.5 text-xs font-medium ${
-                          relativeRelation.side === s.id
-                            ? 'border-hf-primary bg-hf-elevated text-hf-primary'
-                            : 'border-hf-border bg-hf-panel text-hf-muted hover:text-hf-text'
-                        }`}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
+                    {SIDES.map((s) => {
+                      const conflict = repositionSideConflicts[s.id] ?? null;
+                      const isDisabled = Boolean(conflict) && relativeRelation.side !== s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          disabled={isDisabled}
+                          title={
+                            isDisabled && conflict
+                              ? `Position occupied by ${conflict.name}`
+                              : `Move to ${s.label} side`
+                          }
+                          onClick={() =>
+                            repositionModuleRelative(
+                              selectedModule.id,
+                              relativeRelation.anchor.id,
+                              s.id,
+                              relativeRelation.gap,
+                              relativeRelation.attached
+                            )
+                          }
+                          className={`rounded-[7px] border py-1.5 text-xs font-medium ${
+                            relativeRelation.side === s.id
+                              ? 'border-hf-primary bg-hf-elevated text-hf-primary'
+                              : isDisabled
+                              ? 'border-hf-border/50 bg-hf-panel text-hf-subtle opacity-45 cursor-not-allowed'
+                              : 'border-hf-border bg-hf-panel text-hf-muted hover:text-hf-text'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -762,6 +828,7 @@ export const RightPanel: React.FC = () => {
                     {SIDES.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.label}
+                        {addModuleSideConflicts[s.id] ? ' (Occupied)' : ''}
                       </option>
                     ))}
                   </select>
@@ -794,8 +861,18 @@ export const RightPanel: React.FC = () => {
                 />
               </label>
 
+              {selectedAddConflict && (
+                <div className="flex items-start gap-2 rounded-[7px] border border-hf-warning-border bg-hf-warning-bg px-2.5 py-2 text-xs text-hf-warning">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Position occupied by <strong>{selectedAddConflict.name}</strong>. Pick an open side or adjust the gap.
+                  </span>
+                </div>
+              )}
+
               <button
                 type="button"
+                disabled={Boolean(selectedAddConflict)}
                 onClick={() =>
                   addConnectedModule({
                     shape: newModShape,
@@ -805,10 +882,12 @@ export const RightPanel: React.FC = () => {
                     attached: newModAttached,
                   })
                 }
-                className="flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-2 text-sm font-medium text-hf-primary hover:border-hf-primary transition-colors"
+                className="flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-2 text-sm font-medium text-hf-primary hover:border-hf-primary transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:border-hf-border"
               >
-                <Plus className="h-4 w-4" /> Add Module on{' '}
-                {SIDES.find((s) => s.id === newModSide)?.label}
+                <Plus className="h-4 w-4" />{' '}
+                {selectedAddConflict
+                  ? `${SIDES.find((s) => s.id === newModSide)?.label} Side Occupied`
+                  : `Add Module on ${SIDES.find((s) => s.id === newModSide)?.label}`}
               </button>
             </div>
 
