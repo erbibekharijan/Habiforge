@@ -8,7 +8,6 @@ import {
   Box,
   ChevronDown,
   ChevronUp,
-  Compass,
   Copy,
   Cpu,
   DoorOpen,
@@ -147,6 +146,21 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
 
   const [contextMenu, setContextMenu] = useState<ViewportContextMenuRequest | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mountedViewportModes, setMountedViewportModes] = useState<{ '3d': boolean; '2d': boolean }>(() => ({
+    '3d': viewportMode === '3d',
+    '2d': viewportMode === '2d',
+  }));
+  const [visitedTabs, setVisitedTabs] = useState<{
+    analysis: boolean;
+    compare: boolean;
+    saved: boolean;
+    simulate: boolean;
+  }>(() => ({
+    analysis: activeTab === 'analysis',
+    compare: activeTab === 'compare',
+    saved: activeTab === 'saved',
+    simulate: activeTab === 'simulate',
+  }));
   const [simViewportHeight, setSimViewportHeight] = useState(320);
   const [simViewportCollapsed, setSimViewportCollapsed] = useState(false);
   const simResizeDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -261,6 +275,25 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
     const t = window.setTimeout(clearToast, 4000);
     return () => window.clearTimeout(t);
   }, [toastMessage, clearToast]);
+
+  useEffect(() => {
+    setMountedViewportModes((prev) =>
+      prev[viewportMode] ? prev : { ...prev, [viewportMode]: true }
+    );
+  }, [viewportMode]);
+
+  useEffect(() => {
+    if (
+      activeTab === 'analysis' ||
+      activeTab === 'compare' ||
+      activeTab === 'saved' ||
+      activeTab === 'simulate'
+    ) {
+      setVisitedTabs((prev) =>
+        prev[activeTab] ? prev : { ...prev, [activeTab]: true }
+      );
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!hasConfiguredMission) return;
@@ -595,6 +628,13 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         }
       : null;
 
+  const isStageTab =
+    activeTab === 'overview' || activeTab === 'edit' || activeTab === 'simulate';
+  const is3DStageActive =
+    isStageTab &&
+    viewportMode === '3d' &&
+    !(activeTab === 'simulate' && simViewportCollapsed && !isFullscreen);
+
   const isEditActive = activeTab === 'edit' && !activeSimulation;
   const effectiveTool =
     viewportMode === '3d' && viewportTool === 'ruler'
@@ -605,14 +645,22 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
       ? 'rotate'
       : viewportTool;
 
-  const renderViewportStage = (heightClass: string, heightPx?: number) => (
+  const viewportStageElement = (
     <div
       ref={viewportStageRef}
-      style={!isFullscreen && typeof heightPx === 'number' ? { height: `${heightPx}px` } : undefined}
+      style={
+        !isFullscreen && activeTab === 'simulate'
+          ? { height: `${simViewportHeight}px` }
+          : undefined
+      }
       className={
         isFullscreen
           ? 'fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-hf-main'
-          : `relative overflow-hidden rounded-[10px] border border-hf-border bg-hf-main ${heightClass}`
+          : `relative overflow-hidden rounded-[10px] border border-hf-border bg-hf-main ${
+              activeTab === 'simulate'
+                ? 'shrink-0 w-full'
+                : 'flex-1 min-w-0 min-h-[260px] sm:min-h-[300px]'
+            }`
       }
     >
       {/* Minimizable Viewport Header Card */}
@@ -996,62 +1044,68 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
         </div>
       </div>
 
-      {/* Actual 3D or 2D Viewport */}
-      {viewportMode === '3d' ? (
-        <Viewport3D
-          design={effectiveDesign}
-          score={effectiveScore}
-          view3DStyle={view3DStyle}
-          showLabels3D={showLabels3D}
-          conflictFocusOnly={conflictFocusOnly}
-          isEditMode={isEditActive}
-          toolMode={effectiveTool}
-          insideMode={insideMode}
-          gridSnap={gridSnap}
-          showGrid={showGrid}
-          theme={theme}
-          selectedModuleId={selectedModuleId}
-          selectedZoneId={selectedZoneId}
-          cameraResetNonce={cameraResetNonce}
-          onSelectModule={selectModule}
-          onSelectZone={selectZone}
-          onSelectHatch={selectHatch}
-          onUpdateZone={updateZone}
-          onDropNewZone={(type, modId, coords) => {
-            addZone(type, modId, coords);
-            setActiveTab('edit');
-          }}
-          onRequestContextMenu={isEditActive ? setContextMenu : undefined}
-        />
-      ) : (
-        <Viewport2D
-          design={effectiveDesign}
-          score={effectiveScore}
-          gridSnap={gridSnap}
-          showGrid={showGrid}
-          theme={theme}
-          conflictFocusOnly={conflictFocusOnly}
-          selectedModuleId={selectedModuleId}
-          selectedZoneId={selectedZoneId}
-          selectedHatchId={selectedHatchId}
-          readOnly={!isEditActive}
-          toolMode={effectiveTool}
-          onSelectModule={selectModule}
-          onSelectZone={selectZone}
-          onSelectHatch={selectHatch}
-          onUpdateZone={updateZone}
-          onUpdateModule={updateModule}
-          rulerLines={rulerLines}
-          onAddRulerLine={addRulerLine}
-          onUpdateRulerLine={updateRulerLine}
-          onDeleteRulerLine={deleteRulerLine}
-          onClearRulerLines={clearRulerLines}
-          onDropNewZone={(type, modId, coords) => {
-            addZone(type, modId, coords);
-            setActiveTab('edit');
-          }}
-          onRequestContextMenu={isEditActive ? setContextMenu : undefined}
-        />
+      {/* Actual 3D and 2D Viewports (kept mounted across switches) */}
+      {mountedViewportModes['3d'] && (
+        <div className={viewportMode === '3d' ? 'absolute inset-0 h-full w-full' : 'hidden'}>
+          <Viewport3D
+            design={effectiveDesign}
+            score={effectiveScore}
+            view3DStyle={view3DStyle}
+            showLabels3D={showLabels3D}
+            conflictFocusOnly={conflictFocusOnly}
+            isEditMode={isEditActive}
+            toolMode={effectiveTool}
+            insideMode={insideMode}
+            gridSnap={gridSnap}
+            showGrid={showGrid}
+            theme={theme}
+            isActive={is3DStageActive}
+            selectedModuleId={selectedModuleId}
+            selectedZoneId={selectedZoneId}
+            cameraResetNonce={cameraResetNonce}
+            onSelectModule={selectModule}
+            onSelectZone={selectZone}
+            onSelectHatch={selectHatch}
+            onUpdateZone={updateZone}
+            onDropNewZone={(type, modId, coords) => {
+              addZone(type, modId, coords);
+              setActiveTab('edit');
+            }}
+            onRequestContextMenu={isEditActive ? setContextMenu : undefined}
+          />
+        </div>
+      )}
+      {mountedViewportModes['2d'] && (
+        <div className={viewportMode === '2d' ? 'absolute inset-0 h-full w-full' : 'hidden'}>
+          <Viewport2D
+            design={effectiveDesign}
+            score={effectiveScore}
+            gridSnap={gridSnap}
+            showGrid={showGrid}
+            theme={theme}
+            conflictFocusOnly={conflictFocusOnly}
+            selectedModuleId={selectedModuleId}
+            selectedZoneId={selectedZoneId}
+            selectedHatchId={selectedHatchId}
+            readOnly={!isEditActive}
+            toolMode={effectiveTool}
+            onSelectModule={selectModule}
+            onSelectZone={selectZone}
+            onSelectHatch={selectHatch}
+            onUpdateZone={updateZone}
+            onUpdateModule={updateModule}
+            rulerLines={rulerLines}
+            onAddRulerLine={addRulerLine}
+            onUpdateRulerLine={updateRulerLine}
+            onDeleteRulerLine={deleteRulerLine}
+            onClearRulerLines={clearRulerLines}
+            onDropNewZone={(type, modId, coords) => {
+              addZone(type, modId, coords);
+              setActiveTab('edit');
+            }}
+            onRequestContextMenu={isEditActive ? setContextMenu : undefined}
+          />
+        </div>
       )}
     </div>
   );
@@ -1075,9 +1129,12 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
             </button>
           )}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-[7px] border border-hf-border bg-hf-elevated text-hf-primary">
-              <Compass className="h-4 w-4 sm:h-5 sm:w-5" />
-            </div>
+            <img
+              src="/assets/habiforge-logo.png"
+              alt="HabiForge logo"
+              className="h-8 w-8 sm:h-9 sm:w-9 shrink-0 object-contain select-none"
+              draggable={false}
+            />
             <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-hf-text whitespace-nowrap">
               HabiForge
             </span>
@@ -1271,147 +1328,175 @@ export default function HabiForgeEditor({ onExitToHome }: HabiForgeEditorProps) 
 
         {/* Central Workspace */}
         <main className="flex flex-1 min-w-0 min-h-0 flex-col gap-3">
-          {activeTab === 'analysis' ? (
-            <AnalysisView />
-          ) : activeTab === 'compare' ? (
-            <CompareView />
-          ) : activeTab === 'saved' ? (
-            <SavedView />
-          ) : activeTab === 'simulate' ? (
-            <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto pr-1">
-              {!simViewportCollapsed && renderViewportStage('shrink-0 w-full', simViewportHeight)}
+          {visitedTabs.analysis && (
+            <div className={activeTab === 'analysis' ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
+              <AnalysisView isActive={activeTab === 'analysis'} />
+            </div>
+          )}
 
-              {/* Draggable Pull-Down / Pull-Up Handle + Workspace Quick Buttons */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hf-border bg-hf-panel px-3 py-1.5 shrink-0">
-                <div className="flex items-center gap-2">
+          {visitedTabs.compare && (
+            <div className={activeTab === 'compare' ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
+              <CompareView isActive={activeTab === 'compare'} />
+            </div>
+          )}
+
+          {visitedTabs.saved && (
+            <div className={activeTab === 'saved' ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
+              <SavedView />
+            </div>
+          )}
+
+          {/* Persistent Viewport Stage Shell shared across Overview, Edit, and Simulate */}
+          <div
+            className={
+              !isStageTab
+                ? 'hidden'
+                : activeTab === 'simulate'
+                ? 'flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto pr-1'
+                : 'flex flex-1 min-h-0 flex-col gap-3'
+            }
+          >
+            {/* Prominent Top Warning Banner for Blocked Doors / Overlaps / Congestion */}
+            {activeTab !== 'simulate' && topAlert && (
+              <div
+                className={`flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3 text-sm text-hf-text ${
+                  topAlert.tone === 'crit'
+                    ? 'border-hf-danger bg-hf-panel'
+                    : 'border-hf-warning-border bg-hf-warning-bg'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      topAlert.tone === 'crit' ? 'text-hf-danger' : 'text-hf-warning'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-hf-text">{topAlert.headline}</div>
+                    <div className="text-sm text-hf-muted">{topAlert.detail}</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {topAlert.focusId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectZone(topAlert.focusId!);
+                        setActiveTab('edit');
+                        setViewportMode('2d');
+                      }}
+                      className="rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap"
+                    >
+                      Inspect in 2D
+                    </button>
+                  )}
+                  {topAlert.fix && !activeSimulation && (
+                    <button
+                      type="button"
+                      onClick={() => applyFix(topAlert.fix!)}
+                      className="flex items-center gap-1.5 rounded-[7px] bg-hf-primary px-3 py-1.5 text-sm font-semibold text-hf-on-accent hover:bg-hf-primary-hover whitespace-nowrap"
+                    >
+                      <Wrench className="h-3.5 w-3.5" /> {topAlert.fix.label}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Upper Stage: Persistent Viewport + Right Panel (never unmounted between Overview/Edit/Simulate) */}
+            <div
+              className={
+                activeTab === 'simulate'
+                  ? simViewportCollapsed && !isFullscreen
+                    ? 'hidden'
+                    : 'shrink-0 w-full'
+                  : 'flex flex-1 min-h-0 flex-col gap-2 sm:gap-3 overflow-y-auto lg:overflow-hidden lg:flex-row'
+              }
+            >
+              {viewportStageElement}
+              {activeTab !== 'simulate' && <RightPanel />}
+            </div>
+
+            {/* Bottom Module/Zone Tray (Edit mode only) */}
+            {activeTab === 'edit' && <ZoneTray />}
+
+            {/* Simulation Controls & Scenario Results (kept alive once visited) */}
+            {visitedTabs.simulate && (
+              <div className={activeTab === 'simulate' ? 'flex flex-col gap-3' : 'hidden'}>
+                {/* Draggable Pull-Down / Pull-Up Handle + Workspace Quick Buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hf-border bg-hf-panel px-3 py-1.5 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('overview')}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-elevated px-3 text-sm font-semibold text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                    >
+                      <Home className="h-3.5 w-3.5 text-hf-primary" />
+                      <span>Open Workspace</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (simViewportCollapsed) {
+                          setSimViewportCollapsed(false);
+                          setSimViewportHeight(340);
+                        } else if (simViewportHeight < 500) {
+                          setSimViewportHeight(560);
+                        } else {
+                          setSimViewportHeight(320);
+                        }
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                    >
+                      {simViewportCollapsed || simViewportHeight < 500 ? (
+                        <>
+                          <Maximize2 className="h-3.5 w-3.5 text-hf-primary" />
+                          <span>Expand Satellite</span>
+                        </>
+                      ) : (
+                        <>
+                          <Minimize2 className="h-3.5 w-3.5 text-hf-primary" />
+                          <span>Compact Satellite</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Tactile Drag Bar to Pull Down / Pull Up */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    title="Drag down or up to resize satellite window"
+                    onPointerDown={handleSimPullPointerDown}
+                    className="flex flex-1 min-w-[160px] cursor-ns-resize touch-none select-none items-center justify-center gap-2 rounded-md py-1.5 text-xs font-semibold text-hf-muted hover:bg-hf-elevated hover:text-hf-text transition-colors"
+                  >
+                    <GripHorizontal className="h-4 w-4 text-hf-primary shrink-0" />
+                    <span className="hidden sm:inline">Pull down or up to resize satellite view</span>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setActiveTab('overview')}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-elevated px-3 text-sm font-semibold text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
+                    onClick={() => setSimViewportCollapsed((v) => !v)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-muted hover:text-hf-text transition-colors whitespace-nowrap"
                   >
-                    <Home className="h-3.5 w-3.5 text-hf-primary" />
-                    <span>Open Workspace</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (simViewportCollapsed) {
-                        setSimViewportCollapsed(false);
-                        setSimViewportHeight(340);
-                      } else if (simViewportHeight < 500) {
-                        setSimViewportHeight(560);
-                      } else {
-                        setSimViewportHeight(320);
-                      }
-                    }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-text hover:border-hf-primary transition-colors whitespace-nowrap"
-                  >
-                    {simViewportCollapsed || simViewportHeight < 500 ? (
+                    {simViewportCollapsed ? (
                       <>
-                        <Maximize2 className="h-3.5 w-3.5 text-hf-primary" />
-                        <span>Expand Satellite</span>
+                        <ChevronDown className="h-4 w-4" />
+                        <span>Show Satellite</span>
                       </>
                     ) : (
                       <>
-                        <Minimize2 className="h-3.5 w-3.5 text-hf-primary" />
-                        <span>Compact Satellite</span>
+                        <ChevronUp className="h-4 w-4" />
+                        <span>Hide Satellite</span>
                       </>
                     )}
                   </button>
                 </div>
 
-                {/* Tactile Drag Bar to Pull Down / Pull Up */}
-                <div
-                  role="separator"
-                  aria-orientation="horizontal"
-                  title="Drag down or up to resize satellite window"
-                  onPointerDown={handleSimPullPointerDown}
-                  className="flex flex-1 min-w-[160px] cursor-ns-resize touch-none select-none items-center justify-center gap-2 rounded-md py-1.5 text-xs font-semibold text-hf-muted hover:bg-hf-elevated hover:text-hf-text transition-colors"
-                >
-                  <GripHorizontal className="h-4 w-4 text-hf-primary shrink-0" />
-                  <span className="hidden sm:inline">Pull down or up to resize satellite view</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSimViewportCollapsed((v) => !v)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hf-border bg-hf-workspace px-3 text-sm font-medium text-hf-muted hover:text-hf-text transition-colors whitespace-nowrap"
-                >
-                  {simViewportCollapsed ? (
-                    <>
-                      <ChevronDown className="h-4 w-4" />
-                      <span>Show Satellite</span>
-                    </>
-                  ) : (
-                    <>
-                      <ChevronUp className="h-4 w-4" />
-                      <span>Hide Satellite</span>
-                    </>
-                  )}
-                </button>
+                <SimulateView />
               </div>
-
-              <SimulateView />
-            </div>
-          ) : (
-            <>
-              {/* Prominent Top Warning Banner for Blocked Doors / Overlaps / Congestion */}
-              {topAlert && (
-                <div
-                  className={`flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3 text-sm text-hf-text ${
-                    topAlert.tone === 'crit'
-                      ? 'border-hf-danger bg-hf-panel'
-                      : 'border-hf-warning-border bg-hf-warning-bg'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <AlertTriangle
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        topAlert.tone === 'crit' ? 'text-hf-danger' : 'text-hf-warning'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-hf-text">{topAlert.headline}</div>
-                      <div className="text-sm text-hf-muted">{topAlert.detail}</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {topAlert.focusId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectZone(topAlert.focusId!);
-                          setActiveTab('edit');
-                          setViewportMode('2d');
-                        }}
-                        className="rounded-[7px] border border-hf-border bg-hf-elevated px-3 py-1.5 text-sm font-medium text-hf-text hover:border-hf-primary whitespace-nowrap"
-                      >
-                        Inspect in 2D
-                      </button>
-                    )}
-                    {topAlert.fix && !activeSimulation && (
-                      <button
-                        type="button"
-                        onClick={() => applyFix(topAlert.fix!)}
-                        className="flex items-center gap-1.5 rounded-[7px] bg-hf-primary px-3 py-1.5 text-sm font-semibold text-hf-on-accent hover:bg-hf-primary-hover whitespace-nowrap"
-                      >
-                        <Wrench className="h-3.5 w-3.5" /> {topAlert.fix.label}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Upper Stage: Viewport + Right Panel */}
-              <div className="flex flex-1 min-h-0 flex-col gap-2 sm:gap-3 overflow-y-auto lg:overflow-hidden lg:flex-row">
-                {renderViewportStage('flex-1 min-w-0 min-h-[260px] sm:min-h-[300px]')}
-                <RightPanel />
-              </div>
-
-              {/* Bottom Module/Zone Tray (Edit mode only) */}
-              {activeTab === 'edit' && <ZoneTray />}
-            </>
-          )}
+            )}
+          </div>
         </main>
       </div>
 

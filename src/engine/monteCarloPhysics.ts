@@ -99,6 +99,9 @@ function getEnvThermalBounds(env: HabitatDesign['mission']['environment']): {
   };
 }
 
+const analysisSweepCache = new Map<string, AnalysisPhysicsSweep>();
+const simulationSweepCache = new Map<string, SimulationPhysicsSweep>();
+
 /**
  * Evaluates 2,500 physical operating & contingency possibilities using
  * Stefan-Boltzmann radiative heat rejection, ideal-gas CO2 & leak timescales,
@@ -109,6 +112,26 @@ export function runAnalysisPossibilitySweep(
   score: ScoreSummary,
   trials = 2500
 ): AnalysisPhysicsSweep {
+  const cacheKey = [
+    trials,
+    design.mission.environment,
+    design.mission.crewSize,
+    design.mission.powerLoadKw ?? '',
+    design.modules.map((m) => `${m.id}:${m.shape}:${m.length}x${m.width}x${m.height}:${m.damaged ? 1 : 0}${m.isolated ? 1 : 0}`).join(','),
+    design.zones.map((z) => `${z.id}:${z.type}:${z.moduleId}:${z.length}x${z.width}`).join(','),
+    design.hatches.map((h) => `${h.id}:${h.kind}:${h.status}`).join(','),
+    design.activeHazards ? `${design.activeHazards.oxygenLoopFailed ? 1 : 0}${design.activeHazards.powerBusFailed ? 1 : 0}` : '0',
+    score.overallScore,
+    score.sleepAvailable,
+    score.nhvPerCrewM3,
+    score.overlappingZoneIds.length,
+    score.outOfBoundsZoneIds.length,
+    score.blockedHatchIds.length,
+    score.dependencyGraph.singlePointsOfFailure.length,
+  ].join('|');
+  const cached = analysisSweepCache.get(cacheKey);
+  if (cached) return cached;
+
   const crew = Math.max(1, design.mission.crewSize);
   const activeMods = design.modules.filter((m) => !m.damaged && !m.isolated);
   const netVolumeM3 = Math.max(
@@ -255,7 +278,7 @@ export function runAnalysisPossibilitySweep(
 
   const projectedGainIfFixedPct = Math.min(98 - passRatePct, Math.max(0, Math.round((100 - passRatePct) * 0.72)));
 
-  return {
+  const result: AnalysisPhysicsSweep = {
     trialsEvaluated: trials,
     passRatePct,
     commercialReadiness,
@@ -267,6 +290,12 @@ export function runAnalysisPossibilitySweep(
     topRiskDrivers: drivers,
     projectedGainIfFixedPct,
   };
+  if (analysisSweepCache.size >= 32) {
+    const oldest = analysisSweepCache.keys().next().value;
+    if (oldest !== undefined) analysisSweepCache.delete(oldest);
+  }
+  analysisSweepCache.set(cacheKey, result);
+  return result;
 }
 
 /**
@@ -279,6 +308,26 @@ export function runSimulationPossibilitySweep(
 ): SimulationPhysicsSweep {
   const post = sim.postEventDesign;
   const postScore = sim.postEventScore;
+  const simCacheKey = [
+    trials,
+    sim.config.scenario,
+    sim.config.targetModuleId ?? '',
+    sim.config.targetHatchId ?? '',
+    sim.config.extraCrew ?? 0,
+    sim.config.extraDays ?? 0,
+    (sim.appliedMitigations ?? []).join(','),
+    post.mission.environment,
+    post.mission.crewSize,
+    post.modules.map((m) => `${m.id}:${m.damaged ? 1 : 0}${m.isolated ? 1 : 0}:${m.length}x${m.width}x${m.height}`).join(','),
+    post.zones.map((z) => `${z.id}:${z.type}:${z.moduleId}:${z.supportedCrewRating ?? ''}:${z.powerOutputKw ?? ''}`).join(','),
+    post.hatches.map((h) => `${h.id}:${h.status}:${h.kind}`).join(','),
+    postScore.overallScore,
+    postScore.sleepAvailable,
+    postScore.blockedHatchIds.length,
+  ].join('|');
+  const cached = simulationSweepCache.get(simCacheKey);
+  if (cached) return cached;
+
   const crew = Math.max(1, post.mission.crewSize);
   const intactMods = post.modules.filter((m) => !m.damaged && !m.isolated);
   const netVolM3 = Math.max(
@@ -470,7 +519,7 @@ export function runSimulationPossibilitySweep(
       ? 'No pressurized rooms remain — immediate evacuation needed.'
       : risks[0]?.label ?? 'Habitat remains stable across 2,500 physical stress runs.';
 
-  return {
+  const result: SimulationPhysicsSweep = {
     trialsEvaluated: trials,
     crewSurvivalPct: Math.round((survived / trials) * 100),
     medianSafeWindowLabel: formatHrs(medianHrs),
@@ -485,4 +534,10 @@ export function runSimulationPossibilitySweep(
     },
     trajectoryRisks: risks.slice(0, 3),
   };
+  if (simulationSweepCache.size >= 32) {
+    const oldest = simulationSweepCache.keys().next().value;
+    if (oldest !== undefined) simulationSweepCache.delete(oldest);
+  }
+  simulationSweepCache.set(simCacheKey, result);
+  return result;
 }

@@ -161,7 +161,17 @@ function buildSimpleActionGuide(d: HabitatDesign, s: ScoreSummary): LayoutAction
   };
 }
 
-export const CompareView: React.FC = () => {
+const snapshotScoreCache = new WeakMap<HabitatDesign, ScoreSummary>();
+function getCachedSnapshotScore(snapDesign: HabitatDesign): ScoreSummary {
+  let cached = snapshotScoreCache.get(snapDesign);
+  if (!cached) {
+    cached = evaluateHabitatDesign(snapDesign);
+    snapshotScoreCache.set(snapDesign, cached);
+  }
+  return cached;
+}
+
+export const CompareView: React.FC<{ isActive?: boolean }> = ({ isActive = true }) => {
   const {
     design,
     score,
@@ -190,6 +200,14 @@ export const CompareView: React.FC = () => {
   const requestSeqRef = useRef(0);
 
   const { leftId, rightId, viewMode } = activeComparisonPair;
+  const [mountedViewModes, setMountedViewModes] = useState<{ '2d': boolean; '3d': boolean }>(() => ({
+    '2d': viewMode === '2d',
+    '3d': viewMode === '3d',
+  }));
+
+  useEffect(() => {
+    setMountedViewModes((prev) => (prev[viewMode] ? prev : { ...prev, [viewMode]: true }));
+  }, [viewMode]);
 
   const matchingSnapshots = useMemo(
     () =>
@@ -235,7 +253,7 @@ export const CompareView: React.FC = () => {
     }
     const snap = snapshots.find((item) => item.id === id);
     if (snap) {
-      return { label: snap.name, d: snap.design, s: evaluateHabitatDesign(snap.design) };
+      return { label: snap.name, d: snap.design, s: getCachedSnapshotScore(snap.design) };
     }
     return { label: design.name, d: design, s: score };
   };
@@ -319,6 +337,7 @@ export const CompareView: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!isActive) return;
     const cached = getCachedCompareAi(compareCacheKey);
     if (cached) {
       setAiAnalysis(cached);
@@ -330,7 +349,7 @@ export const CompareView: React.FC = () => {
     const controller = new AbortController();
     runAiComparison(controller.signal, false);
     return () => controller.abort();
-  }, [compareCacheKey, runAiComparison]);
+  }, [isActive, compareCacheKey, runAiComparison]);
 
   const activeAiAnalysis =
     aiAnalysis ?? (!aiLoading ? getCachedCompareAi(compareCacheKey) : null);
@@ -613,13 +632,13 @@ export const CompareView: React.FC = () => {
       </div>
 
       {/* YouTube-Style Skeleton + Ring Loader vs. Live Verdict & Side-by-Side Comparison */}
-      {aiLoading ? (
+      {aiLoading && (
         <AiLoadingBar
           variant="compare"
           title={`Comparing "${left.label}" vs "${right.label}"...`}
         />
-      ) : (
-        <>
+      )}
+      <div className={aiLoading ? 'hidden' : 'flex flex-col gap-6'}>
           {/* Winner Verdict Banner */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-hf-success/45 bg-hf-workspace/75 dark:bg-[#101A24] px-6 py-5">
             <div className="flex items-start gap-4 min-w-0 flex-1">
@@ -701,46 +720,52 @@ export const CompareView: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* 2D / 3D Preview */}
-                  <div className="h-72 w-full bg-hf-main dark:bg-[#090D14]">
-                    {viewMode === '2d' ? (
-                      <Viewport2D
-                        design={side.d}
-                        score={side.s}
-                        gridSnap={true}
-                        showGrid={showGrid}
-                        theme={theme}
-                        conflictFocusOnly={false}
-                        selectedModuleId={null}
-                        selectedZoneId={null}
-                        selectedHatchId={null}
-                        readOnly
-                        showRoutes={false}
-                        onSelectModule={() => {}}
-                        onSelectZone={() => {}}
-                        onSelectHatch={() => {}}
-                        onUpdateZone={() => {}}
-                      />
-                    ) : (
-                      <Viewport3D
-                        design={side.d}
-                        score={side.s}
-                        view3DStyle="cutaway"
-                        showLabels3D={false}
-                        conflictFocusOnly={false}
-                        isEditMode={false}
-                        gridSnap={true}
-                        showGrid={showGrid}
-                        theme={theme}
-                        selectedModuleId={null}
-                        selectedZoneId={null}
-                        cameraResetNonce={0}
-                        compact
-                        onSelectModule={() => {}}
-                        onSelectZone={() => {}}
-                        onSelectHatch={() => {}}
-                        onUpdateZone={() => {}}
-                      />
+                  {/* 2D / 3D Preview (kept mounted once opened for instant 2D/3D switching) */}
+                  <div className="relative h-72 w-full bg-hf-main dark:bg-[#090D14]">
+                    {mountedViewModes['2d'] && (
+                      <div className={viewMode === '2d' ? 'h-full w-full' : 'hidden'}>
+                        <Viewport2D
+                          design={side.d}
+                          score={side.s}
+                          gridSnap={true}
+                          showGrid={showGrid}
+                          theme={theme}
+                          conflictFocusOnly={false}
+                          selectedModuleId={null}
+                          selectedZoneId={null}
+                          selectedHatchId={null}
+                          readOnly
+                          showRoutes={false}
+                          onSelectModule={() => {}}
+                          onSelectZone={() => {}}
+                          onSelectHatch={() => {}}
+                          onUpdateZone={() => {}}
+                        />
+                      </div>
+                    )}
+                    {mountedViewModes['3d'] && (
+                      <div className={viewMode === '3d' ? 'h-full w-full' : 'hidden'}>
+                        <Viewport3D
+                          design={side.d}
+                          score={side.s}
+                          view3DStyle="cutaway"
+                          showLabels3D={false}
+                          conflictFocusOnly={false}
+                          isEditMode={false}
+                          gridSnap={true}
+                          showGrid={showGrid}
+                          theme={theme}
+                          selectedModuleId={null}
+                          selectedZoneId={null}
+                          cameraResetNonce={0}
+                          compact
+                          isActive={isActive && !aiLoading && viewMode === '3d'}
+                          onSelectModule={() => {}}
+                          onSelectZone={() => {}}
+                          onSelectHatch={() => {}}
+                          onUpdateZone={() => {}}
+                        />
+                      </div>
                     )}
                   </div>
 
@@ -840,8 +865,7 @@ export const CompareView: React.FC = () => {
               );
             })}
           </div>
-        </>
-      )}
+      </div>
 
       {/* Replace vs Copy Modal When Same Pair Has Changed Features */}
       {compareSaveModal.open && compareSaveModal.existing && (

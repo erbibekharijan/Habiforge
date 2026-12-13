@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ZONE_CATALOG } from '@/src/data/zoneCatalog';
 import {
   boxesOverlap3D,
@@ -55,6 +54,7 @@ interface Viewport3DProps {
   selectedZoneId: string | null;
   cameraResetNonce: number;
   compact?: boolean;
+  isActive?: boolean;
   onSelectModule: (id: string | null) => void;
   onSelectZone: (id: string | null) => void;
   onSelectHatch: (id: string | null) => void;
@@ -81,6 +81,23 @@ const _walkMove = new THREE.Vector3();
 const _walkLook = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 
+let cachedIsSoftwareGl: boolean | null = null;
+function detectSoftwareGl(): boolean {
+  if (cachedIsSoftwareGl !== null) return cachedIsSoftwareGl;
+  if (typeof document === 'undefined') return false;
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) {
+    cachedIsSoftwareGl = true;
+    return true;
+  }
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+  const gpu = String(gl.getParameter(param));
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  cachedIsSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  return cachedIsSoftwareGl;
+}
+
 export const Viewport3D: React.FC<Viewport3DProps> = ({
   design,
   score,
@@ -97,6 +114,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   selectedZoneId,
   cameraResetNonce,
   compact = false,
+  isActive = true,
   onSelectModule,
   onSelectZone,
   onSelectHatch,
@@ -124,6 +142,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     gridSnap,
     selectedModuleId,
     selectedZoneId,
+    isActive,
     onSelectModule,
     onSelectZone,
     onSelectHatch,
@@ -144,6 +163,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     gridSnap,
     selectedModuleId,
     selectedZoneId,
+    isActive,
     onSelectModule,
     onSelectZone,
     onSelectHatch,
@@ -167,6 +187,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   const sceneCtxRef = useRef<{
     scene: THREE.Scene;
+    renderer: THREE.WebGLRenderer;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     habitatRoot: THREE.Group;
@@ -178,6 +199,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     frontFillLight: THREE.DirectionalLight;
     moduleLight: THREE.PointLight;
     requestRender: () => void;
+    syncSizeAndRenderNow: () => void;
     moduleOffsets: Map<string, { targetX: number; currX: number; group: THREE.Group }>;
     explodeAnim: { curr: number; target: number };
     explodeParts: ExplodePartEntry[];
@@ -195,15 +217,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
-      const gl = document.createElement('canvas').getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
+    const isSoftwareGl = detectSoftwareGl();
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl && !compact,
@@ -225,13 +239,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-
-    // Zero outer hull environment reflections (prevents whiteout wash & keeps light-blue metallic crisp)
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
     scene.environmentIntensity = 0;
-    pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(
       40,
@@ -448,14 +456,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const clock = new THREE.Clock();
 
     function requestRender() {
-      if (disposed) return;
+      if (disposed || !propsRef.current.isActive) return;
+      if (container && (container.clientWidth === 0 || container.clientHeight === 0)) return;
       if (renderBusy) {
         renderDirty = true;
         return;
       }
       renderBusy = true;
       frameId = requestAnimationFrame(() => {
-        if (disposed) return;
+        if (disposed || !propsRef.current.isActive) {
+          renderBusy = false;
+          return;
+        }
         renderDirty = false;
         const dt = Math.min(0.05, clock.getDelta() || 0.016);
 
@@ -955,7 +967,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       code === 'ShiftRight';
 
     const onWalkKeyDown = (e: KeyboardEvent) => {
-      if (!propsRef.current.insideMode || compact) return;
+      if (!propsRef.current.isActive || !propsRef.current.insideMode || compact) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -1001,26 +1013,38 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     let lastObsW = container.clientWidth || 0;
     let lastObsH = container.clientHeight || 0;
-    const resizeObs = new ResizeObserver(() => {
-      if (!container || disposed) return;
-      const w = container.clientWidth || 960;
-      const h = container.clientHeight || 600;
-      if (w === lastObsW && h === lastObsH) return;
-      lastObsW = w;
-      lastObsH = h;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+    const syncSizeAndRenderNow = () => {
+      if (!container || disposed || !propsRef.current.isActive) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      if (w !== lastObsW || h !== lastObsH) {
+        lastObsW = w;
+        lastObsH = h;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      }
       controls.update();
       renderer.autoClear = true;
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
       updateProjectedLabels(Boolean(activeDrag));
+    };
+
+    const resizeObs = new ResizeObserver(() => {
+      if (!container || disposed || !propsRef.current.isActive) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      if (w === lastObsW && h === lastObsH) return;
+      syncSizeAndRenderNow();
     });
     resizeObs.observe(container);
 
     sceneCtxRef.current = {
       scene,
+      renderer,
       camera,
       controls,
       habitatRoot,
@@ -1032,6 +1056,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       frontFillLight,
       moduleLight,
       requestRender,
+      syncSizeAndRenderNow,
       moduleOffsets,
       explodeAnim,
       explodeParts,
@@ -1061,7 +1086,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
-      envTarget.dispose();
       disposeSceneTexturePack(textures);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -1070,6 +1094,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       sceneCtxRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.syncSizeAndRenderNow();
+    ctx.requestRender();
+  }, [isActive]);
 
   useEffect(() => {
     const ctx = sceneCtxRef.current;

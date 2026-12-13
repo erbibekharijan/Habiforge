@@ -3610,18 +3610,28 @@ export function buildSurfaceEnvironment(
     envRoot.add(bgGlowSprite);
   }
 
-  // 2. High-detail sculpted regolith terrain with world-space multi-scale PBR shading
-  const terrainSize = 340;
-  const terrainSegs = 180;
-  const groundGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs);
-  groundGeo.rotateX(-Math.PI / 2);
-  const pos = groundGeo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    pos.setY(i, surfaceHeightAt(x, z, env));
+const cachedSurfaceTerrainGeos: Partial<Record<Exclude<EnvironmentType, 'orbit'>, THREE.BufferGeometry>> = {};
+
+function getCachedSurfaceTerrainGeometry(env: Exclude<EnvironmentType, 'orbit'>): THREE.BufferGeometry {
+  if (!cachedSurfaceTerrainGeos[env]) {
+    const terrainSize = 340;
+    const terrainSegs = 180;
+    const geo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      pos.setY(i, surfaceHeightAt(x, z, env));
+    }
+    geo.computeVertexNormals();
+    cachedSurfaceTerrainGeos[env] = geo;
   }
-  groundGeo.computeVertexNormals();
+  return cachedSurfaceTerrainGeos[env]!.clone();
+}
+
+  // 2. High-detail sculpted regolith terrain with world-space multi-scale PBR shading
+  const groundGeo = getCachedSurfaceTerrainGeometry(env);
 
   const surfaceTex = env === 'moon' ? textures.moonTex : textures.marsTex;
   surfaceTex.repeat.set(38, 38);

@@ -514,7 +514,7 @@ function CategoryRadarChart({
   );
 }
 
-export const AnalysisView: React.FC = () => {
+export const AnalysisView: React.FC<{ isActive?: boolean }> = ({ isActive = true }) => {
   const {
     design,
     score,
@@ -535,9 +535,17 @@ export const AnalysisView: React.FC = () => {
   const isLight = theme === 'light';
 
   const [previewMode, setPreviewMode] = useState<'3d' | '2d'>('3d');
+  const [mountedPreviewModes, setMountedPreviewModes] = useState<{ '3d': boolean; '2d': boolean }>({
+    '3d': true,
+    '2d': false,
+  });
   const [previewStyle3D, setPreviewStyle3D] = useState<View3DStyle>('cutaway');
   const [showPreviewLabels, setShowPreviewLabels] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
+
+  useEffect(() => {
+    setMountedPreviewModes((prev) => (prev[previewMode] ? prev : { ...prev, [previewMode]: true }));
+  }, [previewMode]);
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<ScoreCategoryKey | null>(null);
   const [hoveredCategoryKey, setHoveredCategoryKey] = useState<ScoreCategoryKey | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{
@@ -683,6 +691,7 @@ export const AnalysisView: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!isActive) return;
     const cached = getCachedAnalysisAi(analysisCacheKey);
     if (cached) {
       setAiAnalysis(cached);
@@ -693,7 +702,7 @@ export const AnalysisView: React.FC = () => {
     const controller = new AbortController();
     runAnalysisAi(controller.signal, false);
     return () => controller.abort();
-  }, [analysisCacheKey, runAnalysisAi]);
+  }, [isActive, analysisCacheKey, runAnalysisAi]);
 
   const activeAiAnalysis =
     aiAnalysis ?? (!aiLoading ? getCachedAnalysisAi(analysisCacheKey) : null);
@@ -1268,44 +1277,50 @@ export const AnalysisView: React.FC = () => {
           </div>
         </div>
 
-        <div className={`${previewExpanded ? 'h-[520px]' : 'h-[390px]'} w-full`}>
-          {previewMode === '3d' ? (
-            <Viewport3D
-              design={d}
-              score={s}
-              view3DStyle={previewStyle3D}
-              showLabels3D={showPreviewLabels}
-              conflictFocusOnly={false}
-              isEditMode={false}
-              gridSnap={true}
-              showGrid={showGrid}
-              theme={theme}
-              selectedModuleId={selectedModuleId}
-              selectedZoneId={selectedZoneId}
-              cameraResetNonce={0}
-              onSelectModule={selectModule}
-              onSelectZone={selectZone}
-              onSelectHatch={selectHatch}
-              onUpdateZone={() => {}}
-            />
-          ) : (
-            <Viewport2D
-              design={d}
-              score={s}
-              gridSnap={true}
-              showGrid={showGrid}
-              theme={theme}
-              conflictFocusOnly={false}
-              selectedModuleId={selectedModuleId}
-              selectedZoneId={selectedZoneId}
-              selectedHatchId={selectedHatchId}
-              readOnly={true}
-              showRoutes={true}
-              onSelectModule={selectModule}
-              onSelectZone={selectZone}
-              onSelectHatch={selectHatch}
-              onUpdateZone={() => {}}
-            />
+        <div className={`${previewExpanded ? 'h-[520px]' : 'h-[390px]'} relative w-full`}>
+          {mountedPreviewModes['3d'] && (
+            <div className={previewMode === '3d' ? 'h-full w-full' : 'hidden'}>
+              <Viewport3D
+                design={d}
+                score={s}
+                view3DStyle={previewStyle3D}
+                showLabels3D={showPreviewLabels}
+                conflictFocusOnly={false}
+                isEditMode={false}
+                gridSnap={true}
+                showGrid={showGrid}
+                theme={theme}
+                selectedModuleId={selectedModuleId}
+                selectedZoneId={selectedZoneId}
+                cameraResetNonce={0}
+                isActive={isActive && previewMode === '3d'}
+                onSelectModule={selectModule}
+                onSelectZone={selectZone}
+                onSelectHatch={selectHatch}
+                onUpdateZone={() => {}}
+              />
+            </div>
+          )}
+          {mountedPreviewModes['2d'] && (
+            <div className={previewMode === '2d' ? 'h-full w-full' : 'hidden'}>
+              <Viewport2D
+                design={d}
+                score={s}
+                gridSnap={true}
+                showGrid={showGrid}
+                theme={theme}
+                conflictFocusOnly={false}
+                selectedModuleId={selectedModuleId}
+                selectedZoneId={selectedZoneId}
+                selectedHatchId={selectedHatchId}
+                readOnly={true}
+                showRoutes={true}
+                onSelectModule={selectModule}
+                onSelectZone={selectZone}
+                onSelectHatch={selectHatch}
+                onUpdateZone={() => {}}
+              />
+            </div>
           )}
         </div>
       </section>

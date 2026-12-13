@@ -143,10 +143,47 @@ function findBestPlacementForSpec(
   return null;
 }
 
+const candidateLayoutCache = new Map<string, CandidateLayoutResult[]>();
+
+function buildCandidateCacheKey(baseDesign: HabitatDesign, priority: DesignPriority): string {
+  const modsKey = baseDesign.modules
+    .map((m) => `${m.id}:${m.shape}:${m.length}x${m.width}x${m.height}@${m.x},${m.y},${m.z}:${m.damaged ? 1 : 0}${m.isolated ? 1 : 0}`)
+    .join(';');
+  const hatchKey = baseDesign.hatches
+    .map((h) => `${h.id}:${h.moduleId}:${h.wall}:${h.offset}:${h.width}:${h.kind}:${h.status}`)
+    .join(';');
+  const connKey = baseDesign.connections
+    .map((c) => `${c.fromModuleId}>${c.toModuleId}:${c.status}`)
+    .join(';');
+  const m = baseDesign.mission;
+  const t = baseDesign.ruleProfile.thresholds;
+  const h = baseDesign.activeHazards;
+  return [
+    priority,
+    baseDesign.id,
+    m.environment,
+    m.crewSize,
+    m.durationDays,
+    modsKey,
+    hatchKey,
+    connKey,
+    t.usableVolumeFraction,
+    t.acousticSeparationMeters,
+    t.hygieneFoodMinMeters,
+    t.minHatchClearanceMeters,
+    t.berthStackMinHeightM,
+    h ? `${h.radiationStormActive ? 1 : 0}${h.oxygenLoopFailed ? 1 : 0}${h.powerBusFailed ? 1 : 0}` : '0',
+  ].join('|');
+}
+
 export function generateCandidateLayouts(
   baseDesign: HabitatDesign,
   priority: DesignPriority
 ): CandidateLayoutResult[] {
+  const cacheKey = buildCandidateCacheKey(baseDesign, priority);
+  const cached = candidateLayoutCache.get(cacheKey);
+  if (cached) return cached;
+
   const prioritiesToCompare: { p: DesignPriority; label: string }[] = [
     { p: priority, label: `Primary: ${formatPriorityLabel(priority)}` },
     ...(
@@ -180,6 +217,11 @@ export function generateCandidateLayouts(
     return b.score.emergencyResilienceScore - a.score.emergencyResilienceScore;
   });
 
+  if (candidateLayoutCache.size >= 24) {
+    const oldestKey = candidateLayoutCache.keys().next().value;
+    if (oldestKey !== undefined) candidateLayoutCache.delete(oldestKey);
+  }
+  candidateLayoutCache.set(cacheKey, candidates);
   return candidates;
 }
 
